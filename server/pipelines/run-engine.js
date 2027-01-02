@@ -4,7 +4,7 @@ import { checkVerifierEligibility, classifyVerificationFailure } from './adaptiv
 import { checkProof, repairHistory, proofBrief, proofMarker, proofTask, rejectedAttemptCase } from './proof-dispatch.js';
 import { premiseReview, premiseInstructions, probeInstruction, repairPlan, requireHoldouts, MAX_HOLDOUT_CASE } from './repair-premises.js';
 import { regressionInstructions, validateRegression } from './premise-regression.js';
-import { REPAIR_BUDGET_STOP } from './repair-budget.js';
+import { REPAIR_BUDGET_MS, REPAIR_BUDGET_STOP } from './repair-budget.js';
 import { tryHeavyVerify } from './heavy-verify.js';
 import { stalledVerification } from './verification-progress.js';
 import { testRetryKind } from './run-audit.js';
@@ -2089,6 +2089,22 @@ export function createRunEngine({
     return [...internal,...returning];
   }
 
+  /** What failed in each of the last checks in a row. A check that found nothing, or was never read, begins anew. */
+  function convergenceOf(run, index) {
+    const failed = new Map();
+    for (const row of noteStore.verificationObligations(run.id)) {
+      if (row.stepIndex !== index) continue;
+      if (!failed.has(row.attempt)) failed.set(row.attempt, new Set());
+      failed.get(row.attempt).add(row.canonicalCheckId);
+    }
+    const rounds = [];
+    for (let attempt = run.steps[index].attempt; failed.has(attempt); attempt -= 1) rounds.unshift(failed.get(attempt));
+    return {
+      defectCounts: rounds.map(checks => checks.size),
+      repeatedRule: rounds.length > 1 && [...rounds.at(-1)].some(check => rounds.at(-2).has(check)),
+    };
+  }
+
   function repairPause(run, blocked) {
     const index = run.currentStepIndex;
     const step = run.definition.steps[index];
@@ -2100,10 +2116,10 @@ export function createRunEngine({
     }
     // Recurring rules add mandatory design and proof instructions to the next
     // Develop dispatch. Only an exhausted repair budget needs owner action here.
-    const budget = runStore.repairBudget(run.id, index, now());
+    const budget = runStore.repairBudget(run.id, index, now(), convergenceOf(run, index));
     if (!budget.exceeded) return null;
     return REPAIR_BUDGET_STOP + '. ' + Math.floor(budget.spentMs / 60000)
-      + ' active minutes spent. Resume grants another ' + budget.budgetMs / 60000 + ' active minutes.';
+      + ' active minutes spent. Resume grants another ' + REPAIR_BUDGET_MS / 60000 + ' active minutes.';
   }
 
   function verificationStep(run,stepIndex,attempt) {

@@ -205,3 +205,12 @@ it('refuses a marked dispatch over a legacy plan instead of inventing links', ()
   expect(() => board.rebrief(runId,params())).toThrow(/issue/i);
   expect(board.status(builder)).not.toHaveProperty('repairIssues');
 });
+
+it('keeps evidence the reporter added away from the product when its paths are changed', () => {
+  prepare();
+  board.planAdd(builder, plan);
+  board.addReporter(runId, { config: board.read(runId).run.profile.members[0], worktree: board.read(runId).run.run_worktree });
+  const { id } = board.pieceAdd(reporter, { ...added, paths: ['docs/proof.md'], ...fields('evidence', 4), classification: 'verification', reason: 'The proof is missing' });
+  expect(() => board.pieceAmend(builder, { id, paths: ['src/other.js'] })).toThrow(/Evidence changes only tests, fixtures and documents, and src\/other\.js/);
+  expect(board.pieceAmend(builder, { id, paths: ['test/other.test.js'] }).paths).toEqual(['test/other.test.js']);
+});

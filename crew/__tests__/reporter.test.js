@@ -55,6 +55,18 @@ describe('the reporter', () => {
     expect(() => crew.post({ ...input, link, agentPluginsOff: ['bad'] })).toThrow(/plugin/i);
     expect(at.turns()).toEqual([]);
   });
+  it('sees every file the round changed, new ones too, and none from before', async () => {
+    at = project({ plan: TWO_PHASES });
+    const crew = await at.crew();
+    await brief(crew);
+    await brief(crew);
+    const [first, second] = reporterTurns().map(turn => turn.prompt.slice(turn.prompt.indexOf('## Diff summary')).split('\n\n')[0]);
+    expect(first).toMatch(/src\/T1\/\S+ +\| +\d+/);
+    expect(first).not.toContain('started.txt');
+    expect(second).toMatch(/files? changed/);
+    expect(second).not.toContain('src/T2/');
+  }, 120_000);
+
   it('is a new session in the run worktree that gets the brief, the summaries, the checks and the notes, and writes the note', async () => {
     at = project({ plan: TWO_PHASES });
     const outcome = await brief(await at.crew());

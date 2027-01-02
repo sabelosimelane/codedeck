@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { existsSync, readdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, readdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { validateProjectConfig } from '../src/config.js';
 import { createMemberWorktree } from '../src/worktrees.js';
@@ -159,5 +159,54 @@ describe('a member worktree', () => {
   ])('refuses a bad %s', async (name, change) => {
     const options = { runWorktree: run, commit, home, runId: RUN, memberId: 'm1', services, config: validateProjectConfig({ version: 1, checks: { piece: ['true'] } }) };
     expect((await failure(createMemberWorktree({ ...options, ...change }))).message).toContain(name);
+  });
+
+  it('refuses before creating a worktree when free disk space is below the required floor', async () => {
+    const error = await failure(createMemberWorktree({
+      runWorktree: run, commit, home, runId: RUN, memberId: 'm2', services,
+      config: validateProjectConfig({ version: 1, setup: ['npm ci --no-audit --no-fund'], checks: { piece: ['true'] } }),
+      freeBytes: () => 512 * 1024 * 1024,
+    }));
+    expect(error.message).toMatch(/free disk space/i);
+    expect(worktrees()).toBe(2);
+    expect(existsSync(path.join(home, 'worktrees'))).toBe(false);
+  });
+
+  it('refuses free space it cannot tell, instead of going on', async () => {
+    const error = await failure(createMemberWorktree({
+      runWorktree: run, commit, home, runId: RUN, memberId: 'm2', services, freeBytes: () => NaN,
+      config: validateProjectConfig({ version: 1, checks: { piece: ['true'] } }),
+    }));
+    expect(error.message).toMatch(/free disk space/i);
+    expect(worktrees()).toBe(2);
+  });
+
+  it('runs one npm install at a time, and looks at the disk again when its turn comes', async () => {
+    const log = path.join(folder.root, 'installs');
+    writeFiles(folder.root, { 'bin/npm': `#!/bin/sh\necho start >> "${log}"\nsleep 0.3\necho end >> "${log}"\n` });
+    chmodSync(path.join(folder.root, 'bin/npm'), 0o755);
+    services.start = async () => ({ env: { PATH: `${path.join(folder.root, 'bin')}:${process.env.PATH}` } });
+    const installs = () => (existsSync(log) ? readFileSync(log, 'utf8').trim().split('\n') : []);
+    const install = memberId => createMemberWorktree({
+      runWorktree: run, commit, home, runId: RUN, memberId, services,
+      config: validateProjectConfig({ version: 1, setup: ['npm install'], checks: { piece: ['true'] } }),
+      // The second install uses up the space that was there when the last one asked first.
+      freeBytes: () => (installs().length < 4 ? 8 * 1024 ** 3 : 1024 ** 3),
+    });
+    const done = await Promise.allSettled([install('m1'), install('m2'), install('m3')]);
+    expect(installs()).toEqual(['start', 'end', 'start', 'end']);
+    // Git makes the worktrees in no fixed order, so any of the three can be the last.
+    const refused = done.filter(one => one.status === 'rejected');
+    expect(refused).toHaveLength(1);
+    expect(refused[0].reason.message).toMatch(/free disk space to prepare m\d/);
+  });
+
+  it('allows creating a worktree when free disk space meets the floor', async () => {
+    const made = await createMemberWorktree({
+      runWorktree: run, commit, home, runId: RUN, memberId: 'm1', services,
+      config: validateProjectConfig({ version: 1, copy: ['.env.local'], setup: ['printf %s "$APP_PORT" > port.txt'], checks: { piece: ['true'] } }),
+      freeBytes: () => 8 * 1024 ** 3,
+    });
+    expect(existsSync(made.path)).toBe(true);
   });
 });

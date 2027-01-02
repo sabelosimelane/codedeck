@@ -1,5 +1,6 @@
 /** Every field of a row is checked when it is read (Spec §7.2). A bad value names table, row and field, never itself. */
 import path from 'node:path';
+import { PROVIDERS } from '../adapters/index.js';
 import { isStoredProjectConfig } from '../config.js';
 import { demand, isObject } from '../guard.js';
 import { profileProblems } from '../profiles.js';
@@ -172,6 +173,8 @@ const TABLES = {
     },
   },
   counters: { fields: { run_id: matches('uuid'), name: string(1, 32, true), next: whole(1) } },
+  // Shared by all runs: what a CLI announced in the run named here.
+  provider_cooldowns: { fields: { provider: oneOf(PROVIDERS), until: time, source_run_id: matches('uuid'), updated_at: time } },
 };
 
 const tableOf = table => {
@@ -224,6 +227,12 @@ export function insert(db, table, row) {
   demand(names.every(name => Object.hasOwn(tableOf(table).fields, name)), 'a row has only columns of the table');
   db.prepare(`INSERT INTO ${table} (${names.join(', ')}) VALUES (${names.map(() => '?').join(', ')})`)
     .run(...names.map(name => stored(table, name, row[name])));
+}
+
+export function remove(db, table, where) {
+  const { sql, values } = condition(table, where);
+  demand(sql !== '', 'a removal names its rows');
+  return db.prepare(`DELETE FROM ${table}${sql}`).run(...values).changes;
 }
 
 export function update(db, table, where, changes) {

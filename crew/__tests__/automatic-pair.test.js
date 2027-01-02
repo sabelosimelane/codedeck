@@ -138,6 +138,32 @@ describe('automatic development pairs', () => {
     expect(events.filter(event => event.kind === 'claim' && event.subject !== 'P0')).toHaveLength(7);
   }, 60_000);
 
+  it('makes at most two worktrees ready at the same time, and all of them in the end', async () => {
+    single({
+      staffing: 'self', limits: { active: 6, total: 6 },
+      plan: '## Phase 1: Parallel development\n' + Array.from({ length: 6 }, (_, i) => `- [ ] Build module ${i + 1}\n`).join(''),
+    });
+    const service = createServices({ home: at.home });
+    let now = 0;
+    let most = 0;
+    const crew = await at.crew({ autoChecks: true, services: {
+      ...service, async start(folder, options) {
+        now += 1;
+        most = Math.max(most, now);
+        try {
+          await new Promise(resolve => setTimeout(resolve, 200));
+          return await service.start(folder, options);
+        } finally {
+          now -= 1;
+        }
+      },
+    } });
+    crew.post({ type: 'brief', brief: BRIEF });
+    expect(await crew.advance()).toEqual({ status: 'complete' });
+    expect(most).toBe(2);
+    expect(at.rows('events').filter(event => event.kind === 'joined')).toHaveLength(6);
+  }, 60_000);
+
   it('splits the remaining development when resuming a single held piece with uncommitted work', async () => {
     single({ mode: 'hang' });
     const original = await at.crew();

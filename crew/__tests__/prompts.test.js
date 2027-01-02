@@ -36,6 +36,18 @@ describe('who verifies the integrated work', () => {
     }
   });
 
+  it('tells the reporter which proofs the service checked, or why they failed, and what changed', () => {
+    const proven = { ...report, workflow: true, brief: 'Executable repair proof v1 sample\nCASE abc' };
+    const passed = reporterPrompt({ ...proven, workflowProof: { ok: true, cases: [{}, {}, {}], revision: 'a'.repeat(64), durationMs: 40 } });
+    expect(passed).toMatch(/already verified all 3 .*in the run worktree \(revision aaaaaaaaaaaa, 40ms\)/);
+    expect(passed).not.toContain('rerun every green CASE');
+    const failed = reporterPrompt({ ...proven, workflowProof: { ok: false, error: 'missing green receipt' } });
+    expect(failed).toContain('failed: missing green receipt');
+    expect(failed).toContain('rerun every green CASE');
+    expect(reporterPrompt({ ...report, diffStat: ' src/login.js | 4 ++--' })).toContain('## Diff summary\n src/login.js | 4 ++--\n');
+    expect(reporterPrompt(report)).not.toContain('## Diff summary');
+  });
+
   it('carries design review and targeted regression evidence through workflow repairs only', () => {
     for (const text of turns()) {
       expect(text).toMatch(/design review.*summary.*test names/i);

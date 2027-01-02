@@ -111,7 +111,7 @@ def share():
     for directory, _, files, parent in os.fwalk('node_modules', follow_symlinks=False):
         for name in files:
             info = os.stat(name, dir_fd=parent, follow_symlinks=False)
-            if stat.S_ISREG(info.st_mode) and info.st_nlink == 1 and info.st_size >= 128 * 1024:
+            if stat.S_ISREG(info.st_mode) and info.st_nlink == 1 and info.st_size >= 4 * 1024:
                 count += clone_match(directory, parent, name, info)
     return count
 

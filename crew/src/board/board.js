@@ -8,9 +8,9 @@ import path from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { absolute, demand, isObject, text } from '../guard.js';
 import { PROVIDERS } from '../adapters/index.js';
-import { checkBaseline, pinHistory, recordRule, repairPlan, repairGuidance } from './repair-proof.js';
+import { checkBaseline, parseWorkflowRepairPlan, pinHistory, recordRule, repairPlan, repairGuidance, requireEvidencePaths, requireReview } from './repair-proof.js';
 import { checkIssues, issueHistory, pinIssues, recordIssues, requireCoverage, roundIssues } from './repair-issues.js';
-import { profileProblems } from '../profiles.js';
+import { profileProblems, reporterConfigOf } from '../profiles.js';
 import { Refused } from './errors.js';
 import { changedFile, overlap, touches } from './paths.js';
 import { MOST_PIECES, independentPair, pairedPlan, planProblems, reviewOnly, scopeUnits } from './plan.js';
@@ -39,6 +39,8 @@ import { ALL_FAILED, asksFor, LIMIT_REACHED } from '../service-questions.js';
 import { canonicalPaths } from './path-aliases.js';
 import { DECISION, OUTCOME, checkedDecision, checkedOutcome, decisionDetail, outcomeDetail } from './staffing-records.js';
 
+/** How many failed starts of a round are forgiven before they count towards `limits.total`. */
+const MOST_PLACES_RETURNED = 2;
 const RELEASES_BEFORE_STUCK = 3;
 const STATUS_PIECES = 100;
 const PRIOR_MERGES = 12;
@@ -214,7 +216,18 @@ export function createBoard({ db, home, now = () => new Date(), paired = false, 
       const until = resetTime(row.detail, `provider_limit ${row.id}`);
       if (until > (limits.get(row.subject) ?? at)) limits.set(row.subject, until);
     }
+    // A reset that a CLI announced holds for every run on this machine. `codedeck-crew limits` shows and clears them.
+    for (const row of readRows(db, 'provider_cooldowns')) {
+      const until = Date.parse(row.until);
+      if (until > (limits.get(row.provider) ?? at)) limits.set(row.provider, until);
+    }
     return limits;
+  }
+  function shareLimit(provider, until, runId) {
+    const row = { until, source_run_id: runId, updated_at: time() };
+    const [known] = readRows(db, 'provider_cooldowns', { provider });
+    if (!known) insert(db, 'provider_cooldowns', { provider, ...row });
+    else if (Date.parse(until) > Date.parse(known.until)) update(db, 'provider_cooldowns', { provider }, row);
   }
   function restingMembers(runId) {
     const ids = resting();
@@ -482,6 +495,13 @@ export function createBoard({ db, home, now = () => new Date(), paired = false, 
   const joined = (runId, id, round) => event(runId, 'service', 'joined', id, String(round));
   /** How many members were started in the round, retired ones included (§13). */
   const startedIn = runId => new Set(readRows(db, 'events', { run_id: runId, kind: 'joined', detail: String(runOf(runId).round) }).map(one => one.subject)).size;
+  /** Places of the round given back to ordinary recruits: a start that failed before any turn, at most twice, so that a lasting cause ends. */
+  const placesReturned = run => {
+    const joined = new Set(readRows(db, 'events', { run_id: run.id, kind: 'joined', detail: String(run.round) }).map(one => one.subject));
+    const worked = new Set(readRows(db, 'turns', { run_id: run.id, round: run.round }).map(one => one.member_id));
+    const failed = membersOf(run.id).filter(one => one.status === 'failed' && joined.has(one.id) && !worked.has(one.id));
+    return Math.min(failed.length, MOST_PLACES_RETURNED);
+  };
 
   const newMember = (runId, id, config, worktree, recruited = { by: null, reason: null }) => {
     const token = randomBytes(32).toString('hex');
@@ -604,7 +624,7 @@ export function createBoard({ db, home, now = () => new Date(), paired = false, 
       id, status, resting: rested.has(id) || asking.has(id) || stops.has(id),
     }));
     const { limits } = run.profile;
-    const started = startedIn(run.id);
+    const started = startedIn(run.id) - placesReturned(run);
     const units = unitsOf(run).filter(unit => !unit.done && !waiting.has(unit.id) && (going.has(unit.id) || !blocked.has(unit.id))).map(unit => unit.id);
     const sharedPaths = comparable(run, run.project_config.sharedPaths);
     const budget = roundBudget({ db, runId: run.id, round: run.round, limits, answered: answeredQuestions(run.id), now: now() });
@@ -1150,7 +1170,10 @@ export function createBoard({ db, home, now = () => new Date(), paired = false, 
       for (const item of given.findings ?? []) event(run.id, member.id, 'repair_finding', id, JSON.stringify(item));
       for (const ref of given.repairs ?? []) event(run.id, member.id, 'repair_of', id, ref);
       if (given.premise !== undefined) {
-        recordRule(db,added,member.id,given.premise,currentLink(),event);
+        // The workflow's own plan already asks for the proof of its rules, in the run worktree.
+        const planned = parseWorkflowRepairPlan(readFileSync(briefFile(run.id, run.round), 'utf8'))?.rules.some(rule => rule.key === given.premise.key);
+        if (planned) requireReview(db,added,given.premise,currentLink());
+        else recordRule(db,added,member.id,given.premise,currentLink(),event);
         if (adaptive) recovery.joinRule(run, member.id, added, given.premise, given);
       } else if (adaptive) recovery.joinIssues(run, member.id, id, given.issueIds);
       if (assumed !== undefined) investigations.assume(run, member.id, id, assumed);
@@ -1234,6 +1257,8 @@ export function createBoard({ db, home, now = () => new Date(), paired = false, 
         const unmerged = (changes.depends_on ?? []).find(other => pieces.find(one => one.id === other)?.status !== 'merged');
         if (unmerged) throw new Refused(`${id} is claimed, so it can depend only on merged pieces, and ${unmerged} is not merged`);
       }
+      if (changes.paths && piece.created_by === REPORTER && readRows(db, 'events', { run_id: run.id, kind: 'piece_activity', subject: id })
+        .some(row => eventData(row).activity === 'evidence')) requireEvidencePaths(changes.paths);
       if (adaptive) recovery.demandKept(run, piece, changes);
       demandStillWaiting(run, pieces, piece, changes);
       if (paired && reviewOnly({ ...piece, ...changes })) throw new Refused('Assign implementation work. Leave reviews to Verify.');
@@ -1690,11 +1715,14 @@ export function createBoard({ db, home, now = () => new Date(), paired = false, 
   function readyReporter(runId) {
     const { profile } = runOf(runId);
     const limits = cooldowns(runId);
-    const agent = profile.members.find(one => one.name === profile.reporter && !limits.has(one.provider))
+    const preferred = reporterConfigOf(profile);
+    const agent = (preferred && !limits.has(preferred.provider) ? preferred : null)
       ?? profile.members.find(one => !limits.has(one.provider));
-    if (!agent) return Math.min(...profile.members.map(one => limits.get(one.provider)));
+    if (!agent) return Math.min(...[...(preferred ? [preferred] : []), ...profile.members].map(one => limits.get(one.provider)));
     const current = found(membersOf(runId), 'member', REPORTER, 'crew status');
-    if (current.config.name !== agent.name) setMember(runId, REPORTER, { config: agent, conversation_id: null });
+    if (current.config.name !== agent.name || current.config.provider !== agent.provider || current.config.model !== agent.model || current.config.effort !== agent.effort) {
+      setMember(runId, REPORTER, { config: agent, conversation_id: null });
+    }
     return null;
   }
 
@@ -1708,6 +1736,13 @@ export function createBoard({ db, home, now = () => new Date(), paired = false, 
     });
   };
   const setMember = (runId, id, changes) => update(db, 'members', { run_id: runId, id }, { ...changes, updated_at: time() });
+  /** The commit of the first piece that was merged in this round, or null. */
+  function firstMerge(runId) {
+    const commits = new Map(piecesOf(runOf(runId)).filter(piece => piece.merged_commit !== null).map(piece => [piece.id, piece.merged_commit]));
+    const first = readRows(db, 'events', { run_id: runId, kind: 'merged' }).find(row => commits.has(row.subject));
+    return first ? commits.get(first.subject) : null;
+  }
+
   const record = (runId, kind, subject, detail = '') => event(runId, 'service', kind, subject, detail.slice(0, 2000));
 
   function demandMergeReady(piece, pieces) {
@@ -1881,7 +1916,10 @@ export function createBoard({ db, home, now = () => new Date(), paired = false, 
         const at = now().getTime();
         const until = figures.retryAt === null ? at + usageRestMs
           : Math.max(resetTime(figures.retryAt, `endTurn: ${memberId} retryAt`), at + Math.min(LEAST_REST_MS, usageRestMs));
-        event(runId, memberId, 'provider_limit', member.config.provider, new Date(until).toISOString());
+        const untilIso = new Date(until).toISOString();
+        event(runId, memberId, 'provider_limit', member.config.provider, untilIso);
+        // Without an announced reset the time is a guess, which is no reason to hold up other runs.
+        if (figures.retryAt !== null) shareLimit(member.config.provider, untilIso, runId);
       }
       // Falling counters supplied a new baseline even though this delta is unknown.
       if (figures.tokens != null && tokens === null) record(runId, 'tokens_reset', turnKey(turn));
@@ -1917,6 +1955,7 @@ export function createBoard({ db, home, now = () => new Date(), paired = false, 
       for (const turn of turns.filter(one => one.ended_at === null)) {
         // The conversation it resumed. One it began is unknown: its CLI never got to name it.
         closeTurn(turn, found(members, 'member', turn.member_id, 'crew status').conversation_id, { outcome: 'stopped' });
+        record(runId, 'turn_unseen', turnKey(turn));
       }
       for (const member of members.filter(one => one.status === 'working')) setMember(runId, member.id, { status: 'idle' });
     });
@@ -1986,6 +2025,6 @@ export function createBoard({ db, home, now = () => new Date(), paired = false, 
     askOwner, answer, message, releaseByService, revive, unread, woken, setStatus, releaseReason, answeredQuestions, scopeOf, summaries, notes, setConversation,
     createRun, starterOf, forAnotherRun, startRound, newRound, rebrief, addReporter, renewToken, addMember, memberOfToken, endMember, merged, ownerNote,
     status, brief, planAdd, premise, pieceAdd, pieceAmend, pieceDrop, pieceList, pieceShow, claim, release,
-    noteAdd, noteEdit, noteDelete, noteConfirm, noteSearch, say, inbox, wait, recruit, submitEstimate, latestEstimate, evaluateStaffing, wake, retire, keptAs, startedIn, startFailed, resumeStarts,
+    noteAdd, noteEdit, noteDelete, noteConfirm, noteSearch, say, inbox, wait, recruit, submitEstimate, latestEstimate, evaluateStaffing, wake, retire, keptAs, startedIn, firstMerge, startFailed, resumeStarts,
   };
 }

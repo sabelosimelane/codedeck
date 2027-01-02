@@ -74,8 +74,10 @@ choose it in **Run workflow**.
   Existing plans retain their original start dependencies until explicitly amended.
   In manual `self` runs, one member starts and members can `recruit`, `wake` and `retire` each other.
   In automatic Develop any developer can `wake` another; the scheduler does the rest.
-- `reporter`: the entry that checks the result and writes the note.
-- `limits.active` members work at once; `limits.total` are ever started in a round; `minutes` and
+- `reporter`: who checks the result and writes the note. Either the name of an entry, or an agent of its own as
+  `{"provider":"claude","model":"sonnet","effort":"low"}` (`effort` may be `null`). Its CLI has to be installed too.
+- `limits.active` members work at once; `limits.total` are ever started in a round (in an
+  Adaptive round, up to two that failed to start are replaced without counting); `minutes` and
   `tokens` bound a round, and you are asked before it goes further; `turnMinutes` bounds one turn;
   `turnsPerPiece` bounds one piece. `tokens: null` sets no token limit.
 
@@ -211,7 +213,7 @@ It exits 0 when work is complete, 3 when work remains, 4 when a question needs a
 - The profile must use self staffing. For a local workflow, edit the selected profile under **Settings → Agents** and choose **Save crew**. The next round uses the saved members and reporter. The workflow keeps its original resource limits.
 - To apply a change to an unfinished round, choose **Stop** then **Resume**. CodeDeck waits for active work to finish. When Crew is waiting only for quota, Resume can deliver the new brief immediately. A replacement keeps the worktree and its claims and starts a fresh conversation. Saving alone never switches an active turn.
 - A remote terminal receives its profile at launch. Local edits are available to that terminal on a fresh launch.
-- A provider at its usage limit sits out until the announced reset, or for 30 minutes if no reset was supplied. It rests for at least a minute, also when the announced reset is already due. The limit follows the crew run across answers, restarts and rounds. A colleague takes over unfinished work, or the first eligible agent in the profile joins within `limits.total`. If no one can take over, the crew waits for a reset. The reporter also uses an eligible provider.
+- A provider at its usage limit sits out until the announced reset, or for 30 minutes if no reset was supplied. It rests for at least a minute, also when the announced reset is already due. The limit follows the crew run across answers, restarts and rounds. A reset that the CLI announced holds for every Adaptive run on this machine; without one, only for the run that met it. `codedeck-crew limits` lists the shared limits, and `codedeck-crew limits --clear <provider>` removes one for new runs, for example after you switched accounts. A run that met the limit itself still waits. A colleague takes over unfinished work, or the first eligible agent in the profile joins within `limits.total`. If no one can take over, the crew waits for a reset. The reporter also uses an eligible provider.
 - The brief must hold a line `OBLIGATIONS .codedeck/runs/<run>/obligations.json sha256=<digest>`. The scope is the first open phase of the progress file named there, or else one unit per item. When the file has `phases`, only those phases count. A file that does not match its digest is refused.
 - The member splits and builds in the same turn, claims its pieces in the order of the plan, and holds one at a time.
 - For v2 delivery with room for peers, assign specific files and separate shared wiring. Contract tests or fixtures can often start before integration. If a multi-unit phase has no holds and the first claim leaves no eligible peer, the planner must explain the blocking prerequisite in `serialReason` (1–500 characters at the top level of the plan). Crew records this as `serial_plan`. If a peer can start, submit staffing instead. A resumed builder can narrow its own and open pieces with `crew piece amend` before adding independent work and submitting estimates.
@@ -298,9 +300,10 @@ Only `version` and `checks.piece` are required.
 - `setup` runs once in each new member worktree. `copy` lists files Git ignores that a member needs.
   On macOS, when the only setup command is `npm ci --no-audit --no-fund`, Crew uses
   `/usr/bin/python3` and APFS to share disk blocks with the first builder after each fresh install.
-  Every member still needs temporary space for its own install. Crew checks the root manifest and
+  Every member still needs temporary space for its own install, so npm installs run one at a time and need
+  2 GiB free; any other worktree needs 512 MiB. Crew checks the root manifest and
   lockfile, then compares the cloned bytes and permissions before replacing any new file of at
-  least 128 KiB under `node_modules`. Each member keeps its own writable files. This applies only
+  least 4 KiB under `node_modules`. Each member keeps its own writable files. This applies only
   during preparation. Existing ready worktrees are never rewritten.
 - `ports` names variables that each get a free port from 20000 to 29999. `env` values may refer to
   them as `${ports.NAME}` and to a published service port as `${services.<service>.<port>}`.
@@ -326,6 +329,7 @@ In another terminal, in the run worktree:
 
 ```bash
 node crew/bin/codedeck-crew.mjs board    # units, pieces, members, notes, open questions
+node crew/bin/codedeck-crew.mjs limits   # usage limits all runs share (--clear <provider>)
 node crew/bin/codedeck-crew.mjs stats    # time, turns, tokens and cost by member (--json)
 ```
 

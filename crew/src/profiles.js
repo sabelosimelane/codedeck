@@ -13,6 +13,13 @@ const NAME = /^[a-z0-9-]{1,32}$/;
 export { MODEL };
 const FIELDS = ['staffing', 'members', 'reporter', 'skipPermissions', 'limits'];
 const MEMBER_FIELDS = ['name', 'provider', 'model', 'effort', 'count'];
+const REPORTER_FIELDS = ['provider', 'model', 'effort'];
+
+/** Resolve the reporter's member configuration from either a member name string or an explicit { provider, model, effort } object. */
+export function reporterConfigOf(profile) {
+  if (typeof profile.reporter === 'string') return profile.members.find(one => one.name === profile.reporter);
+  return { name: 'reporter', ...profile.reporter, count: 1 };
+}
 const NO_SKIP = 'must be true: a member runs without a terminal and cannot ask for permission, so its CLI runs with its skip-permissions flag, '
   + 'which gives it your own access to this machine';
 
@@ -67,7 +74,20 @@ export function profileProblems(profile, at = 'profile') {
       whole(member.count, `${here}.count`, 1, 8);
     });
   }
-  if (!names.includes(profile.reporter)) bad(`${at}.reporter`, 'must be the name of one entry of members');
+  if (isObject(profile.reporter)) {
+    const rep = profile.reporter;
+    const here = `${at}.reporter`;
+    unknown(rep, here, REPORTER_FIELDS);
+    const known = PROVIDERS.includes(rep.provider);
+    if (!known) bad(`${here}.provider`, `must be one of ${PROVIDERS.join(', ')}`);
+    if (typeof rep.model !== 'string' || !MODEL.test(rep.model)) bad(`${here}.model`, `must match ${MODEL.source}`);
+    if (rep.effort === undefined) bad(`${here}.effort`, 'is required: an effort or null');
+    else if (rep.effort !== null && known && !adapterOf(rep.provider).efforts.includes(rep.effort)) {
+      bad(`${here}.effort`, `must be null or one of ${adapterOf(rep.provider).efforts.join(', ')}`);
+    }
+  } else if (!names.includes(profile.reporter)) {
+    bad(`${at}.reporter`, 'must be the name of one entry of members or an object with provider, model and effort');
+  }
   if (profile.skipPermissions !== true) bad(`${at}.skipPermissions`, NO_SKIP);
 
   if (!isObject(profile.limits)) bad(`${at}.limits`, 'must be an object');

@@ -1027,8 +1027,8 @@ export function createRunStore(db, { now = () => new Date().toISOString(), inter
     acceptedVerificationAttempts: audit.acceptedVerificationAttempts,
     repairAssignmentAttempt: audit.repairAssignmentAttempt,
     acceptedRepairContinue: audit.acceptedRepairContinue,
-    repairBudget(runId, verifierIndex, at) {
-      return repairBudget(audit.timingEvents(runId), verifierIndex, at);
+    repairBudget(runId, verifierIndex, at, convergence = null) {
+      return repairBudget(audit.timingEvents(runId), verifierIndex, at, convergence);
     },
     lastAuditDetail: audit.lastDetail,
     lastAuditDetailOf: audit.lastDetailOf,

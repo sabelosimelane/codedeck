@@ -186,11 +186,21 @@ function decision(code, { action = 'keep', memberId = null, withoutMs = null, wi
   return { action, code, memberId, withoutMs, withMs, gainMs, addedAgentMs };
 }
 
-function matchesWork(estimate, remaining) {
-  const ids = new Set(remaining.map(piece => piece.id));
-  return estimate.work.length === ids.size
-    && estimate.work.every(row => ids.has(row.piece))
-    && estimate.exclusive.every(row => row.pieces.every(id => ids.has(id)));
+function projectableEstimate(estimate, remaining, pieces) {
+  const remainingIds = new Set(remaining.map(piece => piece.id));
+  const finishedIds = new Set(pieces.filter(piece => ['merged', 'dropped'].includes(piece.status)).map(piece => piece.id));
+  const workIds = new Set(estimate.work.map(row => row.piece));
+  // Every currently unfinished piece must be covered; already-merged/dropped pieces may be pruned.
+  if (!remaining.every(piece => workIds.has(piece.id))) return null;
+  if (!estimate.work.every(row => remainingIds.has(row.piece) || finishedIds.has(row.piece))) return null;
+  if (!estimate.exclusive.every(row => row.pieces.every(id => remainingIds.has(id) || finishedIds.has(id)))) return null;
+  return {
+    ...estimate,
+    work: estimate.work.filter(row => remainingIds.has(row.piece)),
+    exclusive: estimate.exclusive
+      .map(row => ({ ...row, pieces: row.pieces.filter(id => remainingIds.has(id)) }))
+      .filter(row => row.pieces.length >= 2),
+  };
 }
 
 export function admit({ request, estimate, units, pieces, members, sharedPaths, limits, started, budget, barrier = false }) {
@@ -211,7 +221,8 @@ export function admit({ request, estimate, units, pieces, members, sharedPaths, 
   if (target.turns_used >= limits.turnsPerPiece) return decision('turn_limit');
   if (!held.has(request.requester)) return decision('requester_free');
   if (estimate === null || validateEstimate(estimate).basis.kind === 'unknown') return decision('no_basis');
-  if (!matchesWork(estimate, remaining)) return decision('stale_estimate');
+  const projectedEstimate = projectableEstimate(estimate, remaining, pieces);
+  if (!projectedEstimate) return decision('stale_estimate');
   if (budget.minutes.used >= budget.minutes.limit) return decision('minutes_limit');
   if (budget.tokens.limit !== null) {
     if (budget.tokens.unknownTurns > 0) return decision('token_usage_unknown');
@@ -232,14 +243,14 @@ export function admit({ request, estimate, units, pieces, members, sharedPaths, 
   const workers = members.filter(member => held.has(member.id) || member.id === request.requester
     || (member.status === 'working' && !member.resting))
     .map(member => ({ id: member.id, pieceId: held.get(member.id)?.id ?? null }));
-  const context = { pieces, workers, estimate, sharedPaths, barrier };
-  const readyMs = sumMs(peer ? 0 : estimate.startupMs, estimate.briefingMs);
+  const context = { pieces, workers, estimate: projectedEstimate, sharedPaths, barrier };
+  const readyMs = sumMs(peer ? 0 : projectedEstimate.startupMs, projectedEstimate.briefingMs);
   const withoutMs = scheduleFinish({ ...context, newcomer: null });
   const projected = scheduleFinish({ ...context, newcomer: { pieceId: target.id, readyMs } });
   if (withoutMs === null || projected === null) return decision('no_gain');
-  const withMs = sumMs(projected, estimate.integrationMs, estimate.verificationMs);
+  const withMs = sumMs(projected, projectedEstimate.integrationMs, projectedEstimate.verificationMs);
   const gainMs = withoutMs - withMs;
-  const addedAgentMs = sumMs(readyMs, estimate.integrationMs, estimate.verificationMs);
+  const addedAgentMs = sumMs(readyMs, projectedEstimate.integrationMs, projectedEstimate.verificationMs);
   const figures = { withoutMs, withMs, gainMs, addedAgentMs };
   if (gainMs <= 0) return decision('no_gain', figures);
   if (peer) return decision('idle_peer', { ...figures, action: 'wake', memberId: peer.id });

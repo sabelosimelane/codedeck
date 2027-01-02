@@ -55,6 +55,7 @@ const BAD = {
   service_stacks: { run_id: [SECRET], member_id: [SECRET], compose_project: [SECRET], ports: [SECRET, '{"APP_PORT":70000}'], status: [SECRET] },
   events: { id: [-1], run_id: [SECRET], at: [SECRET], actor: [SECRET], kind: [''], subject: ['x'.repeat(65)], detail: ['x'.repeat(2001), null] },
   counters: { run_id: [SECRET], name: [''], next: [0] },
+  provider_cooldowns: { provider: [SECRET, null], until: [SECRET, '2026-01-02'], source_run_id: [SECRET, null], updated_at: [SECRET] },
 };
 
 describe('the tables of crew.db', () => {
@@ -64,7 +65,7 @@ describe('the tables of crew.db', () => {
   it('are those of the specification, and the test names a bad value for every column', () => {
     // The settings store checks its own singleton and every field in settings.test.js.
     expect(columns('crew_settings')).toEqual(['id', 'settings', 'revision']);
-    expect(tables().sort()).toEqual(['counters', 'crew_runs', 'events', 'members', 'messages', 'notes', 'pieces', 'questions', 'service_stacks', 'turns', 'units']);
+    expect(tables().sort()).toEqual(['counters', 'crew_runs', 'events', 'members', 'messages', 'notes', 'pieces', 'provider_cooldowns', 'questions', 'service_stacks', 'turns', 'units']);
     expect(Object.keys(BAD).sort()).toEqual(tables().sort());
     for (const table of tables()) expect(Object.keys(BAD[table]).sort(), table).toEqual(columns(table).sort());
   });

@@ -153,6 +153,39 @@ describe('the crew driver', () => {
     expect(at.errors).toHaveLength(1);
   });
 
+  it('declares a fatal error on the board via askFatal when supported, and falls back if the board cannot write', async () => {
+    const declared = [{ question: '[Q1] The crew stopped: boom', recommended: 'Fix and retry.' }];
+    const said = [];
+    const errors = [];
+    let failAsk = false;
+    let rejectNext;
+    const crew = {
+      hasPendingInput: () => false,
+      post: () => {},
+      advance: () => new Promise((_, reject) => { rejectNext = reject; }),
+      askFatal: () => {
+        if (failAsk) throw new Error('database or disk is full');
+        return { status: 'needs_input', questions: declared };
+      },
+    };
+    const driver = createCrewDriver(crew, {
+      report: status => said.push(['report', status]),
+      ask: questions => said.push(['ask', questions]),
+    }, { onError: error => errors.push(error) });
+
+    driver.brief(brief);
+    rejectNext(new Error('boom'));
+    await driver.settled();
+    expect(said).toEqual([['ask', declared]]);
+
+    failAsk = true;
+    driver.answer({ text: 'Retry.', identifier: '1a2b3c4d-2' });
+    rejectNext(new Error('database or disk is full'));
+    await driver.settled();
+    expect(said[1][0]).toBe('ask');
+    expect(said[1][1][0].question).toBe('The crew stopped: database or disk is full');
+  });
+
   it('starts nothing after stop, and says when the work has ended', async () => {
     const at = setup();
     at.driver.brief(brief);

@@ -48,7 +48,7 @@ function recoveryGuidance({ recovery, direction, title, goal, paths }) {
     ...diagnoses.map(one => `${one.approach} (after missing ${one.missed})`),
   ];
   const stages = {
-    repair: 'Repair it where you built it. Make every case below hold, also try a neighbouring path or input, and keep a valid control passing.',
+    repair: 'Repair it where you built it. Before editing, grep sibling callers and components sharing this contract so you fix the whole family in one pass. Also try a neighbouring path or input (empty, whitespace/padding, ill-formed Unicode, length bounds, concurrent/out-of-order updates). Make every case below hold and keep a valid control passing.',
     redesign: `The first repair did not hold. ${diagnoseFirst}`,
     specialist: `You are new to this rule, and you get one attempt. Objective: ${title}: ${goal} Work only inside its paths: ${paths.join(', ')}. Reproduce the cases first. You may not judge your own work: the retest is not yours. ${diagnoseFirst}`,
     owner: `The automatic attempts are used up and the owner allows one more.${direction ? `\nThe owner’s direction: ${direction}` : ''}\n${diagnoseFirst}`,
@@ -69,7 +69,18 @@ ${list(diagnoses.map(one => `${one.rule}: missed ${one.missed}; now ${one.approa
 
 const executable = (workflow, brief) => workflow && /^(?:Executable repair proof v1|REPAIR_PLAN) /m.test(brief);
 const plannerProof = 'Only the split owner may create the ignored focused test harness under the notes directory in the run worktree. Run every red CASE there before submitting the plan. Keep the tests and exact commands for the reporter. Assign equivalent permanent tests in member worktrees. Leave all other run files untouched.';
-const reporterProof = 'In the run worktree, rerun every green CASE with the unchanged focused tests and commands before reporting completion, after any plan edits. If a case fails, report the defect. If blocked, ask the owner.';
+const reporterProof = 'In the run worktree, rerun every green CASE with the unchanged focused tests and commands before reporting completion, after any plan edits. Never assign a member worktree piece to record workflow REPAIR_PLAN receipts (member worktrees use a separate git-dir and cannot populate the run worktree store). If a case fails, report the defect. If blocked, ask the owner.';
+
+function workflowProofSection(workflow, brief, workflowProof) {
+  if (!executable(workflow, brief)) return '';
+  if (workflowProof?.ok) {
+    return `## Verified workflow repair proofs\nThe crew service already verified all ${workflowProof.cases.length} workflow REPAIR_PLAN green receipts in the run worktree (revision ${workflowProof.revision.slice(0, 12)}, ${workflowProof.durationMs}ms). Do not re-run them unless you edit the plan file or other tracked files.\n`;
+  }
+  if (workflowProof && !workflowProof.ok) {
+    return `## Workflow repair proof status\nService verification in the run worktree failed: ${workflowProof.error}\n${reporterProof}\n`;
+  }
+  return `${reporterProof}\n`;
+}
 
 const issueLinks = 'When the workflow brief declares REPAIR_ISSUE lines, use the repairIssues in `crew status`. Set scope to follow_up and covers to ["B1"]. Give every plan entry an issueIds array of exact declared IDs and an activity of implementation, test, documentation or evidence. Cover every issue. For every `crew piece add`, including internal repairs, supply `--issue-ids <id>,<id> --activity <kind>` alongside any required cause. Link tests and evidence to the issues they address even on different files. Omit these fields when no issues are declared.';
 
@@ -137,7 +148,7 @@ Example only, with two independent pieces. Replace the times and evidence with y
 ${JSON.stringify(plan)}
 If you lack evidence, abstain for that piece and omit the estimate. Never guess durations.
 ${JSON.stringify({ ...target, reason: 'No comparable run or measured case time', abstain: true })}
-- During this turn, check \`crew status\` after a claim, a merge, new work or new timing evidence. If eligibility, remaining work or evidence changes materially, submit a fresh estimate or abstention for each affected open piece immediately with \`crew estimate --file <json>\`. Use one entry per file with the actual piece ID (e.g. "P2") in place of the plan key. Do not repeat an unchanged submission.
+- During this turn, check \`crew status\` after a claim, a merge, new work or new timing evidence. If eligibility, remaining work or evidence changes materially, submit a fresh estimate or abstention for each affected open piece immediately with \`crew estimate --file <json>\`. Use one entry per file with the actual piece ID (e.g. "P2") in place of the plan key. Do not repeat an unchanged submission, and stop submitting estimates once staffing.decisions reports \`total_limit\`. After \`active_limit\`, wait until a member retires.
 - On "keep", continue building. A peer takes only its piece, stops at its stop condition, then claims the next piece or ends its turn.
 - \`crew retire [<id>] --reason "<why>"\` retires a member that nothing is left for.`;
 }
@@ -295,7 +306,7 @@ export function nextPrompt({ pending = [], adaptive = null, ownerDecisions = fal
 const asked = messages => (messages.length > 0 ? `\nMessages for you:\n${list(messages.map(message => `${message.from_member}: ${message.body}`))}\n` : '');
 
 /** The reporter's first prompt (Spec §12). */
-export function reporterPrompt({ workflow = false, adaptive = null, ownerDecisions = false, runId, internalRepairs, diagnoses = [], brief, briefFile, crewPath, runWorktree, planFile, scope, units, summaries, checks, notes, messages }) {
+export function reporterPrompt({ workflow = false, adaptive = null, ownerDecisions = false, runId, internalRepairs, diagnoses = [], brief, briefFile, crewPath, runWorktree, planFile, scope, units, summaries, checks, notes, messages, workflowProof = null, diffStat = null }) {
   checkWorkflow(workflow);
   return `You are the reporter of a crew of coding agents. The members have built and merged the work; it is in ${runWorktree}, uncommitted.
 Check that nothing the brief asks for is missing, and write the note the brief describes. You do not build.
@@ -309,9 +320,8 @@ ${adaptive?.intent === 'diagnose' ? diagnosis : ''}
   never write or print a signal yourself. Where the brief says to report a status by a signal, give that status to \`crew report\`.
 - ${ownerDecisions ? ownerQuestionGuide : 'For needs_input, first put each question with `crew ask-owner --question "<q>" --recommended "<answer>" [--option "<choice>"]...`.'}
 - \`crew\` is on your PATH; its full path is ${crewPath}. \`crew status\` and \`crew piece list\` show the board.
-
-${executable(workflow,brief) ? reporterProof : ''}
-## What this round was taken to be
+${scope?.scope === 'follow_up' && summaries.length <= 3 ? '- This is a focused repair round: inspect only the changed files and brief requirements; do not re-read unrelated repository docs or re-run broad test suites.\n' : ''}
+${workflowProofSection(workflow, brief, workflowProof)}## What this round was taken to be
 ${scope ? `The member that split the work gave it the scope \`${scope.scope}\` (${scope.scope === 'phase' ? 'the tasks of the current phase' : 'something else first, such as repairs'}): ${scope.reason}` : 'The work was not split.'}
 Units:
 ${list(units.map(unit => `${unit.id}: ${unit.text}`))}
@@ -319,7 +329,7 @@ Read the brief yourself: if that scope does not fit the brief, add a piece for w
 
 ## What was merged
 ${summaries.length > 0 ? list(summaries.map(piece => `${piece.id} ${piece.title}: ${piece.summary}`)) : 'Nothing in this round.'}
-
+${diffStat ? `\n## Diff summary\n${diffStat}\n` : ''}
 ${workflow ? workflowReport(runId, internalRepairs) : repairLinks + '\n\n## Checks that ran\n' + list(checks)}
 
 ${diagnoses.length > 0 ? `${redesignLines(diagnoses)}\n\n` : ''}## Notes of the members

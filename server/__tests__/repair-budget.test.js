@@ -19,9 +19,9 @@ it('counts the running verifier and repairs across phases but excludes initial d
     event('start', 312, 0), event('step_complete', 322, 0),
     event('start', 325), event('step_running', 326),
   ];
-  expect(repairBudget(history, 1, at(344))).toEqual({ spentMs: 89 * minute, budgetMs: 90 * minute, exceeded: false });
-  expect(repairBudget(history, 1, at(345))).toEqual({ spentMs: 90 * minute, budgetMs: 90 * minute, exceeded: true });
-  expect(repairBudget(history, 1, at(350))).toEqual({ spentMs: 95 * minute, budgetMs: 90 * minute, exceeded: true });
+  expect(repairBudget(history, 1, at(434))).toEqual({ spentMs: 179 * minute, budgetMs: 180 * minute, exceeded: false });
+  expect(repairBudget(history, 1, at(435))).toEqual({ spentMs: 180 * minute, budgetMs: 180 * minute, exceeded: true });
+  expect(repairBudget(history, 1, at(440))).toEqual({ spentMs: 185 * minute, budgetMs: 180 * minute, exceeded: true });
 });
 
 it('excludes planned phase development after a clean verification and includes repairs after reported findings', () => {
@@ -52,13 +52,13 @@ it('charges retries once and excludes waits, stops, approval, pauses and downtim
 
 it('grants a fresh block only on an owner resume after the budget stop on the repair target', () => {
   const history = [
-    event('start', 0), event('loop_back', 95),
-    event('stop', 95, 0, REPAIR_BUDGET_STOP + '. Resume to grant another block.'),
+    event('start', 0), event('loop_back', 185),
+    event('stop', 185, 0, REPAIR_BUDGET_STOP + '. Resume to grant another block.'),
   ];
   expect(repairBudget(history, 1, at(200)).exceeded).toBe(true);
   history.push(event('resume', 200, 0), event('step_complete', 250, 0), event('start', 260));
-  expect(repairBudget(history, 1, at(299)).spentMs).toBe(89 * minute);
-  expect(repairBudget(history, 1, at(300)).exceeded).toBe(true);
+  expect(repairBudget(history, 1, at(389)).spentMs).toBe(179 * minute);
+  expect(repairBudget(history, 1, at(390)).exceeded).toBe(true);
 });
 
 it('keeps distinct verifier loops separate and stops charging on successful completion', () => {
@@ -116,9 +116,33 @@ it('replays persisted transitions by run and retains accepted verification attem
 });
 
 it('starts again after a passed check, and not after one that failed or covered nothing', () => {
-  const upTo = kind => [event('start', 0), event('loop_back', 80, 1, 'x'), event(kind, 80), event('start', 81), event('step_running', 82)];
-  expect(repairBudget(upTo('check_passed'), 1, at(91))).toMatchObject({ spentMs: 10 * minute, exceeded: false });
-  for (const kind of ['check_repairs', 'check_empty']) expect(repairBudget(upTo(kind), 1, at(91))).toMatchObject({ spentMs: 90 * minute, exceeded: true });
+  const upTo = kind => [event('start', 0), event('loop_back', 170, 1, 'x'), event(kind, 170), event('start', 171), event('step_running', 172)];
+  expect(repairBudget(upTo('check_passed'), 1, at(181))).toMatchObject({ spentMs: 10 * minute, exceeded: false });
+  for (const kind of ['check_repairs', 'check_empty']) expect(repairBudget(upTo(kind), 1, at(181))).toMatchObject({ spentMs: 180 * minute, exceeded: true });
+});
+
+it('grants bounded convergence grace when defects strictly decrease or fresh non-repeating findings appear, and stops on repeat', () => {
+  const history = [
+    event('start', 0), event('loop_back', 100, 1, 'r1'),
+    event('start', 101, 0), event('step_complete', 150, 0),
+    event('start', 151), event('step_running', 152),
+  ];
+  // At minute 190: spent = 100 + 49 + 39 = 188 min (> 180 min default)
+  expect(repairBudget(history, 1, at(190)).exceeded).toBe(true);
+  // Strictly shrinking [14, 3] with no repeated rule -> +30 min grace (210 min) -> not exceeded at 188 min
+  expect(repairBudget(history, 1, at(190), { defectCounts: [14, 3], repeatedRule: false })).toMatchObject({
+    spentMs: 188 * minute, budgetMs: 210 * minute, exceeded: false,
+  });
+  // Fresh non-repeating findings on a new phase [1, 5] -> +30 min grace (210 min) -> not exceeded at 188 min
+  expect(repairBudget(history, 1, at(190), { defectCounts: [1, 5], repeatedRule: false })).toMatchObject({
+    spentMs: 188 * minute, budgetMs: 210 * minute, exceeded: false,
+  });
+  // Repeated rule -> no grace -> exceeded at 188 min
+  expect(repairBudget(history, 1, at(190), { defectCounts: [14, 3], repeatedRule: true }).exceeded).toBe(true);
+  // Capped at 240 min even with 3+ strictly shrinking passes [14, 5, 2, 1]
+  expect(repairBudget(history, 1, at(245), { defectCounts: [14, 5, 2, 1], repeatedRule: false })).toMatchObject({
+    budgetMs: 240 * minute, exceeded: true,
+  });
 });
 
 it('excludes the time a resumed verifier waits for its slot, also when it is stopped while it waits', () => {

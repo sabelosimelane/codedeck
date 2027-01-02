@@ -1,5 +1,6 @@
 /** Who is started and who gets a turn (Spec §9.4, §9.5): decisions only, over what the board holds. */
 import { overlap } from './board/paths.js';
+import { reporterConfigOf } from './profiles.js';
 
 const GONE = ['retired', 'failed'];
 const HELD = ['claimed', 'merging'];
@@ -12,7 +13,7 @@ export const slotsOf = profile => (profile.staffing === 'self' ? [profile.member
 /** What a member of an earlier round is now: under `fixed` the entry of its place, so that every count holds; under `self` the one of its name. */
 export function configFor(member, profile, place = Number(member.id.slice(1)) - 1) {
   const named = name => profile.members.find(one => one.name === name);
-  if (member.id === REPORTER) return named(profile.reporter);
+  if (member.id === REPORTER) return reporterConfigOf(profile);
   if (profile.staffing === 'self') return named(member.config.name) ?? profile.members[0];
   return slotsOf(profile)[place] ?? named(member.config.name) ?? profile.members[0];
 }
@@ -166,7 +167,8 @@ export function takeoverAt({ members, agents, limits, started, resting }) {
 /**
  * The members to start a turn for now. A holder waits for the owner or integration. A member
  * with a message is woken. Of the others without a piece, as many are woken as there are claimable
- * pieces that a running member without one will not take.
+ * pieces that a running member without one will not take. One whose worktree is still to be made gets
+ * no turn yet, but the piece it will take is counted.
  */
 export function turnsToGive({ members, pieces, sharedPaths, unread, asking, uncovered, running, resting, ready }) {
   const active = builders(members).filter(member => !GONE.includes(member.status));
@@ -176,7 +178,8 @@ export function turnsToGive({ members, pieces, sharedPaths, unread, asking, unco
   // wake message, until the queue releases the claim or returns it for repair.
   const parked = new Set(pieces.filter(piece => piece.claimed_by && (piece.status === 'merging'
     || (piece.turns_used > 0 && pendingMerges(piece, pieces).length))).map(piece => piece.claimed_by));
-  const idle = active.filter(member => !running.has(member.id) && !resting.has(member.id) && !parked.has(member.id));
+  const preparing = member => member.status === 'preparing';
+  const idle = active.filter(member => !preparing(member) && !running.has(member.id) && !resting.has(member.id) && !parked.has(member.id));
   const chosen = new Set(idle.filter(member => (holds(pieces, member.id) ? !asking.has(member.id) : unread.has(member.id))).map(member => member.id));
   // The next attempt at a repair goes to those its rule names, and wakes nobody else.
   for (const { takers } of claimableOf(pieces, sharedPaths).filter(piece => piece.takers)) {
@@ -186,7 +189,7 @@ export function turnsToGive({ members, pieces, sharedPaths, unread, asking, unco
     if (taker) chosen.add(taker.id);
   }
   const taking = active.filter(member => !resting.has(member.id)
-    && (running.has(member.id) || chosen.has(member.id)) && !holds(pieces, member.id)).length;
+    && (preparing(member) || running.has(member.id) || chosen.has(member.id)) && !holds(pieces, member.id)).length;
   let wanted = (ready ? ready.length : separate(pieces, sharedPaths)) - taking;
   for (const member of idle) {
     if (wanted <= 0) break;

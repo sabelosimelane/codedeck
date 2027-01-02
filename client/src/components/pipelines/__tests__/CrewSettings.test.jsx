@@ -251,6 +251,42 @@ describe('Settings → Agents → Crew', () => {
     });
   });
 
+  it('shows a reporter of its own, changes it, and hands the report back to a member', async () => {
+    stored.profiles.small.reporter = { provider: 'claude', model: 'sonnet', effort: 'low' };
+    await open();
+    await waitFor(() => expect(screen.getByLabelText('Model of the reporter').disabled).toBe(false));
+    expect(screen.getByLabelText('CLI of the reporter').value).toBe('claude');
+    expect(screen.getByLabelText('Model of the reporter').value).toBe('sonnet');
+    expect(screen.getByLabelText('Effort of the reporter').value).toBe('low');
+    press('Remove member 1');
+    type('CLI of the reporter', 'codex');
+    expect(screen.getByLabelText('Model of the reporter').value).toBe('');
+    type('Model of the reporter', 'gpt-7');
+    refusal = { status: 400, message: 'One or more fields failed validation.', errors: [{ field: 'profiles.small.reporter.model', message: 'is not offered' }] };
+    press('Save crew');
+    expect(await screen.findByText('is not offered')).toBeTruthy();
+    expect(puts[0].profiles.small.reporter).toEqual({ provider: 'codex', model: 'gpt-7', effort: null });
+    refusal = null;
+    type('Who writes the report', 'second');
+    expect(screen.queryByLabelText('CLI of the reporter')).toBeNull();
+    press('Save crew');
+    await waitFor(() => expect(puts[1]?.profiles.small.reporter).toBe('second'));
+  });
+
+  it('gives the report to an agent of its own, starting from the member that wrote it', async () => {
+    await open();
+    type('Who writes the report', 'an agent of its own');
+    press('Save crew');
+    await waitFor(() => expect(puts[0]?.profiles.small.reporter).toEqual({ provider: 'claude', model: 'opus', effort: 'high' }));
+  });
+
+  it.each([{ provider: 'claude', model: '', effort: null }, { provider: '', model: 'opus', effort: null }, { provider: 'claude', model: 'opus' }, '', null])(
+    'refuses a stored reporter it cannot read (%o)', async reporter => {
+      stored.profiles.small.reporter = reporter;
+      render(<CrewSettings active agents={AGENTS} onDirtyChange={onDirtyChange} />);
+      expect((await screen.findByRole('alert')).textContent).toMatch(/profiles\.small\.reporter/);
+    });
+
   const choices = async (n) => {
     await waitFor(() => expect(screen.getByLabelText(`Model of member ${n}`).disabled).toBe(false));
     return within(screen.getByLabelText(`Model of member ${n}`)).getAllByRole('option').map(one => one.textContent);

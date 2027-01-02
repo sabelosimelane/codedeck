@@ -88,6 +88,16 @@ describe('profiles.json', () => {
     expect(found).toMatch(/profiles\.standard\.skipPermissions: .*cannot ask for permission.*your own access/);
     expect(found).toContain('profiles.standard.staffing:');
   });
+
+  it('accepts a dedicated reporter object config with provider, model and effort', async () => {
+    const { reporterConfigOf } = await import('../src/profiles.js');
+    const custom = { provider: 'claude', model: 'sonnet', effort: 'low' };
+    const validated = validateProfiles(file({ reporter: custom })).standard;
+    expect(validated.reporter).toEqual(custom);
+    expect(reporterConfigOf(validated)).toEqual({ name: 'reporter', ...custom, count: 1 });
+    expect(problemsOf(file({ reporter: { provider: 'aider', model: 'sonnet', effort: 'low' } }))).toContain('profiles.standard.reporter.provider:');
+    expect(problemsOf(file({ reporter: { provider: 'claude', model: 'sonnet', effort: 'huge' } }))).toContain('profiles.standard.reporter.effort:');
+  });
 });
 
 describe('loading a profile and init-profile', () => {

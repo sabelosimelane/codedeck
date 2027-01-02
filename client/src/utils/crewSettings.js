@@ -27,7 +27,11 @@ function parseProfile(profile, at) {
     guard(member.effort === null || (typeof member.effort === 'string' && member.effort !== ''), `${here}.effort`);
     guard(Number.isInteger(member.count), `${here}.count`);
   });
-  guard(typeof profile.reporter === 'string' && profile.reporter !== '', 'reporter');
+  // A member by its name, or an agent of its own.
+  if (isObject(profile.reporter)) {
+    for (const field of ['provider', 'model']) guard(typeof profile.reporter[field] === 'string' && profile.reporter[field] !== '', `reporter.${field}`);
+    guard(profile.reporter.effort === null || (typeof profile.reporter.effort === 'string' && profile.reporter.effort !== ''), 'reporter.effort');
+  } else guard(typeof profile.reporter === 'string' && profile.reporter !== '', 'reporter');
   guard(profile.skipPermissions === true, 'skipPermissions');
   guard(isObject(profile.limits), 'limits');
   for (const field of LIMITS) guard(Number.isInteger(profile.limits[field]), `limits.${field}`);

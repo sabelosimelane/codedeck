@@ -4,7 +4,7 @@ import { createHash } from 'node:crypto';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { createCrewSettings } from '../crew-settings.js';
+import { checkAdaptiveProfile, createCrewSettings } from '../crew-settings.js';
 
 const profile = (over = {}) => ({
   staffing: 'self',
@@ -121,6 +121,16 @@ describe('the profile of an adaptive step', () => {
     const limits = { ...profile().limits, [field]: value };
     if (value === undefined) delete limits[field];
     await expect(answering(profile({ limits }))).rejects.toMatchObject(refused(new RegExp(`limits\\.${field}`)));
+  });
+
+  it('pins a profile whose reporter is an agent of its own', async () => {
+    store(enabled({ reporter: { provider: 'claude', model: 'sonnet', effort: null } }));
+    expect((await select()).profile.name).toBe('trial');
+  });
+
+  it.each([{ model: '' }, { provider: '' }, { effort: '' }, { effort: undefined }, { name: 'extra' }])('refuses an incomplete reporter of its own (%o)', async change => {
+    const reporter = { provider: 'claude', model: 'sonnet', effort: null, ...change };
+    expect(() => checkAdaptiveProfile('trial', profile({ reporter }))).toThrow(/reporter/);
   });
 
   it('accepts a token limit', async () => {

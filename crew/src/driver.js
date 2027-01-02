@@ -59,13 +59,23 @@ export function createCrewDriver(crew, session, { onError = error => process.std
       if (signal.aborted) return;
       onError(error);
       // The terminal leaves `working` only by a report or a question, and the host waits for one.
-      outcome = {
-        status: 'needs_input',
-        questions: [{
-          question: `The crew stopped: ${error?.message || error}`.slice(0, 1000),
-          recommended: 'Fix what is named, then answer here and the crew goes on.',
-        }],
-      };
+      // Declare the fatal stop on the board when writable so Adaptive workflows recognize it as a bound question.
+      if (typeof crew.askFatal === 'function') {
+        try {
+          outcome = crew.askFatal(error);
+        } catch (boardError) {
+          onError(boardError);
+        }
+      }
+      if (!outcome) {
+        outcome = {
+          status: 'needs_input',
+          questions: [{
+            question: `The crew stopped: ${error?.message || error}`.slice(0, 1000),
+            recommended: 'Fix what is named, then answer here and the crew goes on.',
+          }],
+        };
+      }
     }
     // Paused or stopped: the terminal no longer takes a report.
     if (signal.aborted) return;

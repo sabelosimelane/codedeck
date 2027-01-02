@@ -130,11 +130,13 @@ function NewProfile({ source, taken, disabled, onCreate }) {
 
 /** Not a model: no name of one holds a space. */
 const ANOTHER = 'another model';
+/** Not a member: no name of one holds a space. */
+const OWN_REPORTER = 'an agent of its own';
 
-/** One member's model: chosen from what its CLI offers, or typed. `offer` is undefined while the lists are read. */
-function ModelField({ n, value, offer, onChange, error }) {
+/** One agent's model: chosen from what its CLI offers, or typed. `offer` is undefined while the lists are read. */
+function ModelField({ who, value, offer, onChange, error }) {
   const [typing, setTyping] = useState(false);
-  const label = `Model of member ${n}`;
+  const label = `Model of ${who}`;
   if (offer === undefined) {
     return <SelectField label={label} caption="Model" value={value} disabled error={error} onChange={onChange}><option value={value}>{value || 'Reading the models…'}</option></SelectField>;
   }
@@ -143,7 +145,7 @@ function ModelField({ n, value, offer, onChange, error }) {
       <div className="pipeline-field">
         <TextField label={label} caption="Model" value={value} onChange={onChange} error={error} />
         {offer.models.length > 0
-          ? <Button variant="link" size="small" aria-label={`Choose the model of member ${n} from the list`} onClick={() => setTyping(false)}>Choose from the list</Button>
+          ? <Button variant="link" size="small" aria-label={`Choose the model of ${who} from the list`} onClick={() => setTyping(false)}>Choose from the list</Button>
           : <span className="pipeline-hint">{offer.problem}</span>}
       </div>
     );
@@ -256,7 +258,7 @@ export default function CrewSettings({ agents, active = false, onDirtyChange }) 
   const setMember = (index, more) => change({ members: form.members.map((member, i) => (i === index ? { ...member, ...more } : member)) });
   const rename = (index, name) => change({
     members: form.members.map((member, i) => (i === index ? { ...member, name } : member)),
-    // The reporter is one of the members, whatever it is called.
+    // A reporter that is one of the members stays that member, whatever it is called.
     ...(form.reporter === form.members[index].name && { reporter: name }),
   });
   const addMember = () => {
@@ -268,13 +270,20 @@ export default function CrewSettings({ agents, active = false, onDirtyChange }) 
     const members = form.members.filter((_, i) => i !== index);
     change({ members, ...(form.reporter === form.members[index].name && { reporter: members[0].name }) });
   };
+  const reporter = typeof form?.reporter === 'object' ? form.reporter : null;
+  const setReporter = more => change({ reporter: { ...reporter, ...more } });
+  const chooseReporter = (name) => {
+    if (name !== OWN_REPORTER) return change({ reporter: name });
+    const { provider, model, effort } = form.members.find(member => member.name === form.reporter);
+    return change({ reporter: { provider, model, effort } });
+  };
   const limitField = ([field, caption]) => (
     <TextField key={field} label={caption} caption={caption} inputMode="numeric" value={form.limits[field]} onChange={setLimit(field)} error={errorAt(`limits.${field}`)} />
   );
   const users = selected === null ? [] : agents.filter(agent => launchProfile(agent) === selected).map(agent => agent.name);
   const assignment = developmentAssignment(saved, agents);
   const shown = form === null ? [] : [
-    ...[...LIMITS, ...DETAILS].map(([field]) => `${at}.limits.${field}`), `${at}.reporter`,
+    ...[...LIMITS, ...DETAILS].map(([field]) => `${at}.limits.${field}`), `${at}.reporter`, ...(reporter ? ['provider', 'model', 'effort'].map(field => `${at}.reporter.${field}`) : []),
     ...form.members.flatMap((_, index) => ['name', 'provider', 'model', 'effort', 'count'].map(field => `${at}.members[${index}].${field}`)),
   ];
 
@@ -346,7 +355,7 @@ export default function CrewSettings({ agents, active = false, onDirtyChange }) 
                       onChange={id => setMember(index, { provider: id, model: '', effort: null })}>
                       {saved.providers.map(one => <option key={one.id} value={one.id}>{cliLabels.get(one.id) ?? one.id}</option>)}
                     </SelectField>
-                    <ModelField key={`${selected} ${member.provider} ${form.members.length}`} n={n} value={member.model} offer={offerOf(member.provider)} onChange={model => setMember(index, { model })} error={memberError('model')} />
+                    <ModelField key={`${selected} ${member.provider} ${form.members.length}`} who={`member ${n}`} value={member.model} offer={offerOf(member.provider)} onChange={model => setMember(index, { model })} error={memberError('model')} />
                     <SelectField label={`Effort of member ${n}`} caption="Effort" value={member.effort ?? ''} error={memberError('effort')}
                       onChange={effort => setMember(index, { effort: effort === '' ? null : effort })}>
                       <option value="">CLI's default</option>
@@ -365,9 +374,24 @@ export default function CrewSettings({ agents, active = false, onDirtyChange }) 
           <Button size="small" onClick={addMember}><Plus size={12} /> Add an agent</Button>
 
           <div className="pipeline-node-row" style={{ marginTop: 12 }}>
-            <SelectField label="Who writes the report" caption="Who writes the report" value={form.reporter} onChange={reporter => change({ reporter })} error={errorAt('reporter')}>
+            <SelectField label="Who writes the report" caption="Who writes the report" value={reporter ? OWN_REPORTER : form.reporter} onChange={chooseReporter} error={errorAt('reporter')}>
               {form.members.map((member, index) => <option key={index} value={member.name}>{member.name}</option>)}
+              <option value={OWN_REPORTER}>An agent of its own</option>
             </SelectField>
+            {reporter && (
+              <>
+                <SelectField label="CLI of the reporter" caption="CLI" value={reporter.provider} error={errorAt('reporter.provider')}
+                  onChange={id => setReporter({ provider: id, model: '', effort: null })}>
+                  {saved.providers.map(one => <option key={one.id} value={one.id}>{cliLabels.get(one.id) ?? one.id}</option>)}
+                </SelectField>
+                <ModelField key={`${selected} ${reporter.provider}`} who="the reporter" value={reporter.model} offer={offerOf(reporter.provider)} onChange={model => setReporter({ model })} error={errorAt('reporter.model')} />
+                <SelectField label="Effort of the reporter" caption="Effort" value={reporter.effort ?? ''} error={errorAt('reporter.effort')}
+                  onChange={effort => setReporter({ effort: effort === '' ? null : effort })}>
+                  <option value="">CLI's default</option>
+                  {(saved.providers.find(one => one.id === reporter.provider)?.efforts ?? []).map(effort => <option key={effort} value={effort}>{effort}</option>)}
+                </SelectField>
+              </>
+            )}
             {DETAILS.map(limitField)}
           </div>
           <OtherErrors errors={errors} shownFields={shown} />

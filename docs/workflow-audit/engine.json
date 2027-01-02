@@ -1035,7 +1035,7 @@
   {
     "id": "repair-time-budget",
     "owner": "Run engine",
-    "rule": "Check the 90-minute active verification and rework budget before another repair. Exclude planned development and owner waits. Preserve active_time_budget and the explanation through Resume, which grants the next block. Keep no_progress for stalled work.",
+    "rule": "Check the 90-minute active verification and rework budget before another repair. Allow 30 minutes more for each check in a row with fewer failures, at most 60, and none when a failure repeats. Exclude planned development and owner waits. Preserve active_time_budget and the explanation through Resume, which grants the next block. Keep no_progress for stalled work.",
     "risk": "critical",
     "sources": [
       "server/pipelines/repair-budget.js",
@@ -1062,6 +1062,10 @@
       [
         "server/__tests__/repair-budget.test.js",
         "grants a fresh block only on an owner resume"
+      ],
+      [
+        "server/__tests__/repair-budget.test.js",
+        "grants bounded convergence grace when defects strictly decrease"
       ],
       [
         "server/__tests__/pipeline-run-engine.test.js",

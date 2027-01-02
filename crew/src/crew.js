@@ -9,6 +9,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { adapterOf } from './adapters/index.js';
 import { createBoard, memberFolder, USAGE_REST_MS } from './board/board.js';
+import { checkWorkflowGreenProofs } from './board/repair-proof.js';
 import { cleanRun, processLogOf, pruneRuns, removeMemberWorktree, runningIn } from './clean.js';
 import { openDatabase } from './board/db.js';
 import { bootstrap, checkPreviousSetup } from './bootstrap.js';
@@ -22,7 +23,7 @@ import { forScheduling } from './investigation.js';
 import { gitOutput } from './git.js';
 import { absolute, checkedPluginsOff, demand, isObject, text } from './guard.js';
 import { createMerge, identityOf, refName } from './merge.js';
-import { loadProfile, validateProfiles } from './profiles.js';
+import { loadProfile, reporterConfigOf, validateProfiles } from './profiles.js';
 import { demandSwitchedOn } from './settings.js';
 import { firstPrompt, nextPrompt, reporterAgainPrompt, reporterPrompt } from './prompts.js';
 import { createReporting } from './reporter.js';
@@ -153,7 +154,7 @@ export async function openCrew({
   const refreshedProfile = run => ({ ...savedProfile(), limits: run.profile.limits });
   async function checkProviders(given) {
     checkAdaptiveProfile(given);
-    for (const provider of new Set(given.members.map(member => member.provider))) {
+    for (const provider of new Set([...given.members, reporterConfigOf(given)].map(one => one.provider))) {
       const { command, preflight } = adapterOf(provider);
       if (!installed(command, env.PATH ?? '')) throw new Error(`${command} is not installed: the profile needs it on PATH`);
       if (preflight) await preflight(env);
@@ -669,7 +670,12 @@ export async function openCrew({
       });
     } finally {
       activeTurns.delete(member.id);
-      board.endTurn(runId, member.id, number, { ...result, totals: adapter.totals });
+      try {
+        board.endTurn(runId, member.id, number, { ...result, totals: adapter.totals });
+      } catch (endError) {
+        needsRecovery = true;
+        throw endError;
+      }
     }
     return result;
   }
@@ -781,7 +787,7 @@ The same unit may be covered twice. Crew starts the other developer automaticall
     if (checked.deferred || checked.passed) {
       // Start a fresh reporter for this handoff (§12).
       if (!state().members.some(one => one.id === REPORTER)) {
-        const config_ = profile.members.find(one => one.name === profile.reporter);
+        const config_ = reporterConfigOf(profile);
         tokens.set(REPORTER, board.addReporter(runId, { config: config_, worktree: root }).token);
       }
       board.setConversation(runId, REPORTER, null);
@@ -827,10 +833,29 @@ The same unit may be covered twice. Crew starts the other developer automaticall
         const messages = board.messagesFor(runId, REPORTER);
         const internalRepairs = state().pieces.filter(internalRepair).length;
         const diagnoses = adaptive === null ? [] : diagnosesOf(state().pieces);
+        const currentBrief = board.brief({ runId, memberId: REPORTER }).brief;
+        let workflowProof = null;
+        if (workflow && member.conversation_id === null) {
+          try {
+            workflowProof = checkWorkflowGreenProofs(currentBrief, root);
+          } catch (proofError) {
+            workflowProof = { ok: false, error: proofError.message };
+          }
+        }
+        let diffStat = null;
+        if (member.conversation_id === null) {
+          try {
+            const from = board.firstMerge(runId);
+            // Between commits, because what was merged is not committed in the run worktree and its new files are not tracked there.
+            if (from) diffStat = (await gitOutput(root, ['diff', '--stat=160', '--stat-count=80', `${from}^1`, run.integration_commit])).trim() || null;
+          } catch (diffError) {
+            print(`Could not read diff stat for reporter: ${diffError.message}`);
+          }
+        }
         const prompt = member.conversation_id === null
           ? reporterPrompt({
-            workflow, adaptive, ownerDecisions: state().ownerDecisions, runId, internalRepairs, diagnoses, briefFile: briefFile(run.round), brief: board.brief({ runId, memberId: REPORTER }).brief, crewPath: crewPath(), runWorktree: root,
-            planFile: run.phase_source, scope: board.scopeOf(runId), units: state().units, summaries: board.summaries(runId), checks, notes: board.notes(runId), messages,
+            workflow, adaptive, ownerDecisions: state().ownerDecisions, runId, internalRepairs, diagnoses, briefFile: briefFile(run.round), brief: currentBrief, crewPath: crewPath(), runWorktree: root,
+            planFile: run.phase_source, scope: board.scopeOf(runId), units: state().units, summaries: board.summaries(runId), checks, notes: board.notes(runId), messages, workflowProof, diffStat,
           })
           : reporterAgainPrompt({ workflow, adaptive, ownerDecisions: state().ownerDecisions, runId, internalRepairs, diagnoses, messages, missing: attempt > 1 });
         const ran = await turn({ member, prompt, messages, cwd: root, variables: {}, signal });
@@ -905,7 +930,12 @@ The same unit may be covered twice. Crew starts the other developer automaticall
     wake = null;
   }
 
+  // Members whose worktrees are currently being prepared.
+  const preparing = new Set();
+  const MAX_CONCURRENT_PREPARES = 2;
+
   async function join(memberId) {
+    preparing.add(memberId);
     // One recruited by another has a token nobody was given.
     if (!tokens.has(memberId)) tokens.set(memberId, board.renewToken(runId, memberId));
     try {
@@ -924,6 +954,8 @@ The same unit may be covered twice. Crew starts the other developer automaticall
       board.endMember(runId, memberId, 'failed');
       print(lastFailure);
       return;
+    } finally {
+      preparing.delete(memberId);
     }
     // It may have been retired while it was being prepared.
     if (state().members.find(one => one.id === memberId).status === 'preparing') board.setStatus(runId, memberId, 'idle');
@@ -1006,8 +1038,9 @@ The same unit may be covered twice. Crew starts the other developer automaticall
         if (signal?.aborted) throw new Error('interrupted: the members were ended and their work is kept');
         if (broken) throw broken;
         changed = false;
-        // What a killed program left is put right before anything new is taken in.
+        // What a killed program or a failed DB write left is put right before anything new is taken in.
         if (runId && needsRecovery) {
+          if (activeTurns.size === 0) board.endUnfinishedTurns(runId);
           await serve();
           await merge.recover();
           for (const stop of pendingStops()) await confirmStop(stop, 'restart');
@@ -1074,8 +1107,9 @@ The same unit may be covered twice. Crew starts the other developer automaticall
         for (const member of builders()) {
           if (member.status === 'retired' && !blocked.has(member.id) && !running.has(member.id) && !stays.has(member.id) && existsSync(member.worktree)) await dismiss(member);
         }
-        // Members added here or recruited by another are prepared beside the turns of the rest.
+        // Members added here or recruited by another are prepared beside the turns of the rest, capped to avoid disk/CPU storms.
         for (const member of builders()) {
+          if (preparing.size >= MAX_CONCURRENT_PREPARES) break;
           if (member.status === 'preparing' && !blocked.has(member.id) && !running.has(member.id)) start(member.id, join(member.id));
         }
 
@@ -1315,15 +1349,32 @@ The same unit may be covered twice. Crew starts the other developer automaticall
       } else inbox.push(input);
       notify();
     },
+    /** Puts an error on the board as a question. Null when there is no round it belongs to: then the terminal asks. */
+    askFatal(error) {
+      // A next round that was refused leaves the last one reported, and the answer has to start that next one.
+      if (!runId || state().run.status === 'reported') return null;
+      board.ask(runId, {
+        question: `The crew stopped: ${error?.message || error}`.slice(0, 1000),
+        recommended: 'Fix what is named, then answer here and the crew goes on.',
+      });
+      return questionsForTheOwner();
+    },
     async advance(signal) {
       currentSignal = signal;
       try {
         return await work(signal);
       } catch (error) {
+        needsRecovery = true;
         // A merge a member had asked for ends before the run is said to be paused.
         await merge?.idle();
         // A next round that was refused leaves the last one reported.
-        if (runId && (refused === null || state().run.status !== 'reported')) board.setRun(runId, { status: signal?.aborted ? 'paused' : 'failed' });
+        if (runId) {
+          try {
+            if (refused === null || state().run.status !== 'reported') board.setRun(runId, { status: signal?.aborted ? 'paused' : 'failed' });
+          } catch (setError) {
+            print(`Could not update run status after error: ${setError.message}`);
+          }
+        }
         throw error;
       }
     },

@@ -554,11 +554,45 @@ describe('adaptive recovery in the run engine', () => {
       'PROBES 1 AC-1 | state | persist and export | retry before the last write',
       'CASES 1 AC-1 | Save once | repeated save=fail; replay before export=fail; first save=pass',
     ].join('\n'));
-    time='2026-12-27T11:30:01.000Z';
+    time='2026-12-27T13:00:01.000Z';
     ctx.started().signal('stopped',true);
     await vi.waitFor(()=>expect(ctx.runStore.get(run.id)).toMatchObject({status:'stopped',stopReason:'active_time_budget'}));
     expect(ctx.runStore.get(run.id).steps[0].detail).toContain('Verification and rework budget reached');
     expect(ctx.started().request.command).not.toContain('REPAIR_RECOVERY');
+  });
+
+  it.each([
+    ['allows half an hour more while fewer rules fail, each of them for the first time', ['AC-1','AC-2','AC-3'], 'AC-4', false],
+    ['allows nothing more when a rule fails again', ['AC-1','AC-2','AC-3'], 'AC-1', true],
+    ['allows half an hour more when fresh non-repeating findings appear', ['AC-1'], 'AC-4', false],
+  ])('%s', async (_label, before, found, stops) => {
+    const repair=(attempt,check)=>[
+      `REPAIR ${attempt} ${check} | app.js | Duplicate records are published`,
+      `PREMISE ${attempt} ${check} saved.${check}`,
+      `PROBES ${attempt} ${check} | state | persist and export | retry before the last write`,
+      `CASES ${attempt} ${check} | Save once | repeated save=fail; replay before export=fail; first save=pass`,
+    ];
+    let time='2026-12-27T10:00:00.000Z';
+    const ctx=setup({now:()=>time,fingerprintSources:async()=>'e'.repeat(64)});
+    const run=makeRun(ctx.runStore,{verify:true,returning:true});
+    ctx.runStore.update(run.id,{steps:run.steps.map((step,index)=>index === 1 ? {...step,status:'pending',attempt:1,roundsCompleted:1} : step)});
+    const earlier=before.flatMap(check=>repair(1,check)).join('\n');
+    const step={stepIndex:1,stepName:'Verify',attempt:1,candidateDigest:null};
+    ctx.noteStore.add({runId:run.id,stepIndex:1,stepName:'Verify',attempt:1,pass:1,status:'written',summary:'Repair',content:earlier});
+    ctx.noteStore.pinVerification(run.id,repairObligations(earlier,step));
+    ctx.engine.start(run.id);
+    await vi.waitFor(()=>expect(ctx.started()?.request.command).toContain('Keep each REPAIR line'));
+    writeFileSync(path.join(dir,notePath(run.definition,1)),repair(2,found).join('\n'));
+    const verifying=ctx.started();
+    time='2026-12-27T13:00:01.000Z';
+    verifying.signal('stopped',true);
+    if (stops) {
+      await vi.waitFor(()=>expect(ctx.runStore.get(run.id)).toMatchObject({status:'stopped',stopReason:'active_time_budget'}));
+      expect(ctx.runStore.get(run.id).steps[1].attempt).toBe(2);
+    } else {
+      await vi.waitFor(()=>expect(ctx.started()).not.toBe(verifying));
+      expect(ctx.runStore.get(run.id)).toMatchObject({status:'running',stopReason:null,currentStepIndex:0});
+    }
   });
 
   it('keeps explicit Stop authoritative while the hold lookup is pending', async () => {

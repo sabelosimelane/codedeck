@@ -35,7 +35,26 @@ export function validatePremise(value, label) {
   }
 }
 
+// Where evidence is kept: tests, fixtures and documents. Anything else may be the product.
+const evidencePlaces = [/(?:^|\/)(?:docs?|tests?|__tests__|specs?|e2e|fixtures)\//i, /(?:^|\/)test_[^/]+$/i, /[._-](?:test|spec)\.[^/]+$/i, /\.(?:md|txt)$/i];
+
+/** Evidence needs no premise, so it must not be a repair under another name. */
+export function requireEvidencePaths(paths) {
+  const product = paths.find(entry => !evidencePlaces.some(place => place.test(entry)));
+  if (product !== undefined) {
+    throw new Refused(`Evidence changes only tests, fixtures and documents, and ${product} is none. Name narrower paths, or use --activity implementation with a premise.`);
+  }
+}
+
 export function requireProductPremise(piece) {
+  if (piece.activity === 'evidence') {
+    if (['implementation','integration'].includes(piece.classification) || piece.findings?.some(item => ['product','integration'].includes(item.category))) {
+      throw new Refused('Evidence repairs nothing. Use --activity implementation with a premise for a defect of the product.');
+    }
+    requireEvidencePaths(piece.paths);
+    if (piece.premise) throw new Refused('Add evidence without --premise: only a repair has one.');
+    return;
+  }
   const product = piece.repairs || ['implementation','integration'].includes(piece.classification)
     || piece.findings?.some(item => ['product','integration'].includes(item.category)) || piece.activity === 'implementation';
   if (product && !piece.premise) throw new Refused('Give --premise with a stable rule, the failure, an adjacent case and a valid control.');
@@ -145,7 +164,8 @@ function previous(db, piece, workflowRunId, rule, before) {
   return result;
 }
 
-export function recordRule(db, piece, actor, premise, link, event) {
+/** A rule that was repaired before is not repaired again without a look at its design. Returns the workflow. */
+export function requireReview(db, piece, premise, link) {
   validatePremise(premise,'premise');
   const workflowRunId = link === null ? null : checkedLink(link).workflowRunId;
   const prior = previous(db,piece,workflowRunId,premise.key,Infinity);
@@ -154,6 +174,11 @@ export function recordRule(db, piece, actor, premise, link, event) {
     throw new Refused('Design review required for ' + premise.key + ' after ' + last.id + ' (' + last.rule + '). '
       + 'Explain the failed assumption, structural change and all callers in premise.review before assigning another fix.');
   }
+  return workflowRunId;
+}
+
+export function recordRule(db, piece, actor, premise, link, event) {
+  const workflowRunId = requireReview(db,piece,premise,link);
   const detail = JSON.stringify({workflowRunId,premise});
   if (detail.length > 6500) throw new Refused('Shorten the premise to fit a repair event.');
   event(piece.run_id,actor,'repair_rule',piece.id,detail);
@@ -237,11 +262,10 @@ export function readProofs(journal,pieces,evidence) {
 }
 
 
-// Validate the engine-provided declaration in the stored brief. Neither the
-// request nor the note chooses the executable or the proof directory.
-export function checkBaseline(brief, cwd) {
+export function parseWorkflowRepairPlan(brief) {
+  if (typeof brief !== 'string') return null;
   const lines = brief.split(/\r?\n/).filter(line=>/^REPAIR_PLAN(?:\s|$)/.test(line));
-  if (!lines.length) return;
+  if (!lines.length) return null;
   if (lines.length !== 1) throw new Refused('Expected one REPAIR_PLAN.');
   let plan;
   try {
@@ -252,9 +276,28 @@ export function checkBaseline(brief, cwd) {
   if (!fields(plan,3) || !Object.hasOwn(plan,'notesDir') || !Object.hasOwn(plan,'id') || !Object.hasOwn(plan,'rules')) {
     throw new Refused('REPAIR_PLAN requires id, notesDir and rules.');
   }
+  return plan;
+}
+
+// Validate the engine-provided declaration in the stored brief. Neither the
+// request nor the note chooses the executable or the proof directory.
+export function checkBaseline(brief, cwd) {
+  const plan = parseWorkflowRepairPlan(brief);
+  if (!plan) return;
   try {
     validateRed({cwd,id:plan.id,notesDir:plan.notesDir,rules:plan.rules});
   } catch (error) {
     throw new Refused('Complete the red repair proof in the run worktree before assigning fixes. ' + error.message);
+  }
+}
+
+export function checkWorkflowGreenProofs(brief, cwd) {
+  const plan = parseWorkflowRepairPlan(brief);
+  if (!plan) return null;
+  try {
+    const result = verifyProof({ cwd, id: plan.id, notesDir: plan.notesDir, rules: plan.rules });
+    return { ok: true, ...result };
+  } catch (error) {
+    return { ok: false, error: error.message };
   }
 }

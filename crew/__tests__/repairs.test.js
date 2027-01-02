@@ -4,6 +4,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { adapterOf } from '../src/adapters/index.js';
+import { createCrewDriver } from '../src/driver.js';
 import { openDatabase } from '../src/board/db.js';
 import { readSettings, saveSettings } from '../src/settings.js';
 import { readUnits } from '../src/board/units.js';
@@ -229,6 +230,70 @@ describe('a round runs on the settings read at its start', () => {
     first.crew.post({ type: 'answer', text: 'Put right.' });
     expect(await first.crew.advance()).toEqual({ status: 'complete' });
     expect(run()).toMatchObject({ round: 2, status: 'reported' });
+  }, 120_000);
+
+  it('asks for the CLI of a reporter of its own before anything is built', async () => {
+    at = project({});
+    const standard = { ...JSON.parse(readFileSync(path.join(at.home, 'profiles.json'), 'utf8')).profiles.standard,
+      reporter: { provider: 'codex', model: 'gpt-6', effort: null } };
+    writeFiles(at.home, { 'profiles.json': JSON.stringify({ version: 1, profiles: { standard } }) });
+    const env = { ...at.env, PATH: `${path.join(at.folder.root, 'bin')}:/usr/bin:/bin` };
+    await expect(at.crew({ env })).rejects.toThrow('codex is not installed');
+    expect(at.turns()).toEqual([]);
+  }, 120_000);
+
+  it('builds the refused round after the owner answers in the terminal, and never reports it unbuilt', async () => {
+    at = project({});
+    const said = [];
+    const errors = [];
+    const driver = createCrewDriver(await at.crew(), {
+      report: status => said.push(status), ask: questions => said.push(questions[0].question),
+    }, { onError: error => errors.push(error.message) });
+    const brief = identifier => driver.brief({ brief: BRIEF, identifier, round: 'new' });
+    brief('1a2b3c4d-1');
+    await driver.settled();
+    expect(said).toEqual(['complete']);
+
+    const valid = at.read('crew.json');
+    writeFiles(at.worktree, { 'crew.json': JSON.stringify({ version: 1, checks: { piece: [] } }) });
+    brief('1a2b3c4d-2');
+    await driver.settled();
+    expect(said[1]).toMatch(/The crew stopped: .*crew\.json is not valid/);
+    expect(errors).toHaveLength(1);
+    expect(run()).toMatchObject({ round: 1, status: 'reported' });
+
+    writeFiles(at.worktree, { 'crew.json': valid });
+    driver.answer({ text: 'Put right.', identifier: '1a2b3c4d-3' });
+    await driver.settled();
+    expect(said[2]).toBe('complete');
+    expect(run()).toMatchObject({ round: 2, status: 'reported' });
+  }, 120_000);
+
+  it('goes on after a turn whose end could not be stored', async () => {
+    at = project({});
+    const crew = await at.crew();
+    const db = openDatabase(path.join(at.home, 'crew.db'));
+    try {
+      db.exec("CREATE TRIGGER full BEFORE UPDATE OF ended_at ON turns BEGIN SELECT RAISE(ABORT, 'database or disk is full'); END");
+      await expect(send(crew)).rejects.toThrow(/disk is full/);
+      expect(at.rows('turns').at(-1)).toMatchObject({ ended_at: null, outcome: null });
+      db.exec('DROP TRIGGER full');
+    } finally {
+      db.close();
+    }
+    crew.post({ type: 'answer', text: 'There is room again.' });
+    expect(await crew.advance()).toEqual({ status: 'complete' });
+    expect(at.rows('turns').every(turn => turn.ended_at !== null)).toBe(true);
+    expect(at.rows('turns')[0].outcome).toBe('stopped');
+  }, 120_000);
+
+  it('puts an error during a round on the board as a question', async () => {
+    at = project({ mode: 'ask' });
+    const crew = await at.crew();
+    expect((await send(crew)).status).toBe('needs_input');
+    expect(crew.askFatal(new Error('disk full'))).toMatchObject({ status: 'needs_input' });
+    expect(at.rows('questions').at(-1)).toMatchObject({ asked_by: 'service', question: 'The crew stopped: disk full', answer: null });
+    expect(run()).toMatchObject({ round: 1, status: 'asking' });
   }, 120_000);
 
   it('keeps the old check when the file is edited during a round, also after a restart', async () => {

@@ -40,4 +40,5 @@ export const validRows = () => ({
   service_stacks: { run_id: RUN, member_id: 'm1', compose_project: 'cdcrew-1a2b3c4d-m1', ports: '{"APP_PORT":20000}', status: 'up' },
   events: { id: 1, run_id: RUN, at: AT, actor: 'm1', kind: 'claim', subject: 'P1', detail: '' },
   counters: { run_id: RUN, name: 'piece', next: 2 },
+  provider_cooldowns: { provider: 'claude', until: AT, source_run_id: RUN, updated_at: AT },
 });

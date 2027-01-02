@@ -245,3 +245,100 @@ it('refuses malformed or mismatched workflow history, including attempts to repl
   expect(()=>rebrief('continue',null)).toThrow(/REPAIR_HISTORY/);
   expect(()=>rebrief(historyLine(past))).not.toThrow();
 });
+
+it('does not generate a conflicting crew-internal repair_rule on evidence or workflow REPAIR_PLAN pieces and checks workflow green proofs', async () => {
+  const { requireProductPremise, checkWorkflowGreenProofs, parseWorkflowRepairPlan } = await import('../src/board/repair-proof.js');
+  // Evidence-only pieces must never require a product premise
+  const evidence = { activity: 'evidence', repairs: ['P1'], paths: ['docs/proof.md', 'src/login.test.js', 'test/fixtures/'] };
+  expect(() => requireProductPremise(evidence)).not.toThrow();
+  // The label is no way around the rules for a repair of the product.
+  for (const change of [{ paths: ['docs/proof.md', 'src/login.js'] }, { paths: ['src/'] }, { classification: 'implementation' }, { classification: 'integration' },
+    { repairs: undefined, findings: [{ category: 'product' }] }]) {
+    expect(() => requireProductPremise({ ...evidence, ...change }), JSON.stringify(change)).toThrow(/evidence.*--activity implementation/i);
+  }
+  expect(() => requireProductPremise({ ...evidence, premise })).toThrow(/evidence.*without --premise/i);
+
+  const { createBoard } = await import('../src/board/board.js');
+  const { readUnits } = await import('../src/board/units.js');
+  const { planned } = await import('../test-support/board.js');
+  const { proofInstructions } = await import('../../repair-proof/index.mjs');
+  run = await mergeRun();
+  const { db, home, worktree, runId, who } = run;
+  const link = { workflowRunId: '12345678-0000-4000-8000-000000000009', stepIndex: 1, attempt: 2 };
+  const board = createBoard({ db, home, currentLink: () => link });
+  const rules = [{ key: premise.key, cases }];
+  const id = 'workflow.v2';
+  const notesDir = '.codedeck/runs/12345678';
+  const prompt = proofInstructions(id, rules, notesDir);
+  const brief = 'Read docs/todo.md and build its next phase.\nExecutable repair proof v1 ' + id + '\nREPAIR_PLAN '
+    + JSON.stringify({ id, rules, notesDir }) + '\n' + prompt;
+  expect(parseWorkflowRepairPlan(brief)?.id).toBe(id);
+
+  const runState = run.run();
+  board.setRun(runId, { status: 'reported' });
+  board.newRound(runId, { brief, found: readUnits({ brief, worktree }), profile: runState.profile, projectConfig: runState.project_config });
+  const split = board.read(runId).pieces.find(piece => piece.kind === 'split');
+  board.claim(who, { id: split.id });
+
+  const file = notesDir + '/repair-tests/history.test.cjs';
+  writeFiles(worktree, {
+    [file]: "const test=require('node:test'), assert=require('node:assert/strict');\n"
+      + JSON.stringify(cases.map(item => item.name)) + ".forEach((form,i)=>test('prompt'+i,()=>assert.ok(form.startsWith('Swap '))));",
+  });
+  const tokens = [...prompt.matchAll(/^CASE ([\w-]+) /gm)].map(m => m[1]);
+  const runProof = stage => tokens.forEach((tok, i) => execFileSync(process.execPath,
+    [fileURLToPath(new URL('../../repair-proof/index.mjs', import.meta.url)), stage, tok, file, 'prompt' + i, '--', process.execPath,
+      '--test', '--test-reporter=tap', '--test-name-pattern=prompt' + i, file], { cwd: worktree, stdio: 'pipe' }));
+  runProof('red');
+  board.planAdd(who, { scope: 'follow_up', reason: 'Fix correction retention', pieces: [planned('a', ['B1'], ['a/'])] });
+
+  // Before green receipts exist, checkWorkflowGreenProofs reports ok: false with exact error
+  const beforeGreen = checkWorkflowGreenProofs(brief, worktree);
+  expect(beforeGreen.ok).toBe(false);
+  expect(beforeGreen.error).toMatch(/missing green receipt/i);
+
+  // Reporter adding a follow-up piece for the same workflow REPAIR_PLAN rule does NOT create a conflicting crew repair_rule
+  board.addReporter(runId, { config: runState.profile.members[0], worktree });
+  const reporter = { runId, memberId: 'reporter' };
+  const added = board.pieceAdd(reporter, {
+    title: 'Follow-up fix', goal: 'Complete the workflow repair', covers: ['B1'], paths: ['a/'], depends_on: [],
+    classification: 'integration', reason: 'Workflow case still failing in run checkout', premise,
+  });
+  const crewRuleEvents = db.prepare("SELECT * FROM events WHERE run_id=? AND kind='repair_rule' AND subject=?").all(runId, added.id);
+  expect(crewRuleEvents).toHaveLength(0);
+
+  // A rule this workflow had repaired before still needs its design reviewed, also when the workflow holds the proof.
+  const again = { title: 'Repair it again', goal: 'Complete the workflow repair', covers: ['B1'], paths: ['c/'], depends_on: [],
+    classification: 'integration', reason: 'The rule fails again', premise };
+  const { insert } = await import('../src/board/rows.js');
+  const { createHash } = await import('node:crypto');
+  const history = JSON.stringify({ workflowRunId: link.workflowRunId, rules: [{ key: premise.key, cases: cases.map(item => item.name) }] });
+  const store = (kind, detail) => insert(db, 'events', { run_id: runId, at: '2026-01-02T03:04:05.000Z', actor: 'service', kind, subject: String(run.run().round), detail });
+  store('repair_history', createHash('sha256').update(history).digest('hex'));
+  store('repair_history_part', history);
+  expect(() => board.pieceAdd(reporter, again)).toThrow(/Design review required/);
+  const review = { assumption: 'Old forms had gone', change: 'One parser for all', callers: 'The form and the import' };
+  expect(board.pieceAdd(reporter, { ...again, premise: { ...premise, review } }).id).toMatch(/^P/);
+
+  // After source change + green receipts in run worktree, checkWorkflowGreenProofs returns ok: true
+  writeFiles(worktree, { 'a/fix.js': 'export const fixed = true;\n' });
+  writeFiles(worktree, {
+    [file]: "const test=require('node:test'), assert=require('node:assert/strict');\n"
+      + JSON.stringify(cases.map(item => item.name)) + ".forEach((form,i)=>test('prompt'+i,()=>assert.ok(true)));",
+  });
+  // Keep fixture unchanged for red->green match: restore original test that reads a/fix.js
+  writeFiles(worktree, {
+    [file]: "const fs=require('node:fs'), test=require('node:test'), assert=require('node:assert/strict');\n"
+      + JSON.stringify(cases.map(item => item.name)) + ".forEach((form,i)=>test('prompt'+i,()=>assert.ok(form.startsWith('Swap ') || fs.existsSync('a/fix.js'))));",
+  });
+  // Re-record red without a/fix.js, then add a/fix.js and record green
+  const { unlinkSync } = await import('node:fs');
+  const { join } = await import('node:path');
+  unlinkSync(join(worktree, 'a/fix.js'));
+  runProof('red');
+  writeFiles(worktree, { 'a/fix.js': 'export const fixed = true;\n' });
+  runProof('green');
+  const afterGreen = checkWorkflowGreenProofs(brief, worktree);
+  expect(afterGreen.ok).toBe(true);
+  expect(afterGreen.cases).toHaveLength(cases.length);
+}, 20_000);

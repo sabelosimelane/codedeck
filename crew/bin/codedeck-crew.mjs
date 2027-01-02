@@ -15,6 +15,7 @@ import { openCrew } from '../src/crew.js';
 import { checkProject } from './checks.mjs';
 import { inflateRawSync } from 'node:zlib';
 import { createCrewDriver } from '../src/driver.js';
+import { clearLimit, limitLines } from '../src/limits.js';
 import { quality } from '../src/quality.js';
 import { effortPage } from '../src/effort.js';
 import { performancePage } from '../src/performance.js';
@@ -179,6 +180,11 @@ const statsCommand = args => withDatabase(async db => {
   if (!runId) throw new Error(`no crew has run in ${worktree}`);
   const stats = statsOf(db, runId);
   print(json ? JSON.stringify(stats) : statsLines(stats).join('\n'));
+});
+
+const limitsCommand = args => withDatabase(db => {
+  if (args.length > 0 && (args[0] !== '--clear' || args.length !== 2)) throw new Error('limits takes nothing, or --clear <provider>');
+  print((args.length > 0 ? clearLimit(db, args[1]) : limitLines(db)).join('\n'));
 });
 
 async function pruneCommand(services) {
@@ -361,6 +367,7 @@ async function main(args) {
     print(JSON.stringify(await recoveryAnswer(crewHome(), input)));
     return;
   }
+  if (args[0] === 'limits') return limitsCommand(args.slice(1));
   if (args[0] === 'stats') return statsCommand(args.slice(1));
   if (args[0] === 'board') {
     const { worktree } = runOptions(args.slice(1), [], ['--worktree']);
@@ -373,7 +380,7 @@ async function main(args) {
     options(args.slice(1), []);
     return pruneCommand(services);
   }
-  throw new Error(`unknown command ${JSON.stringify(args[0] ?? '')}. Available: --version, init-profile, settings, models, run, board, stats, performance, effort, quality, activity, staffing, reuse, recovery, starters, recovery-answer, clean, services, prune`);
+  throw new Error(`unknown command ${JSON.stringify(args[0] ?? '')}. Available: --version, init-profile, settings, models, run, board, stats, performance, effort, quality, activity, staffing, reuse, recovery, starters, recovery-answer, limits, clean, services, prune`);
 }
 
 try {

@@ -33,6 +33,7 @@ CREATE TABLE IF NOT EXISTS service_stacks (run_id TEXT, member_id TEXT, compose_
 CREATE TABLE IF NOT EXISTS events (id INTEGER PRIMARY KEY AUTOINCREMENT, run_id TEXT, at TEXT, actor TEXT, kind TEXT,
   subject TEXT, detail TEXT);
 CREATE TABLE IF NOT EXISTS counters (run_id TEXT, name TEXT, next INTEGER, PRIMARY KEY (run_id, name));
+CREATE TABLE IF NOT EXISTS provider_cooldowns (provider TEXT PRIMARY KEY, until TEXT NOT NULL, source_run_id TEXT, updated_at TEXT NOT NULL);
 `;
 
 /** Adds a column a database from before lacks. Serializes concurrent upgrades. */

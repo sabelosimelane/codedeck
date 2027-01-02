@@ -1269,7 +1269,7 @@
   {
     "id": "adaptive-staffing-limit",
     "owner": "Crew staffing",
-    "rule": "An Adaptive provider at its limit stays unavailable through answers, staffing, restarts and later rounds until reset. Hand a parked turn to an eligible colleague or alternate within the total limit. Preserve unfinished work and repair attempts. Wait when no eligible provider remains.",
+    "rule": "An Adaptive provider at its limit stays unavailable through answers, staffing, restarts and later rounds until reset. An announced reset holds for every Adaptive run on the machine until the owner clears it; a guessed one only for its own run. Hand a parked turn to an eligible colleague or alternate within the total limit. Preserve unfinished work and repair attempts. Wait when no eligible provider remains.",
     "risk": "critical",
     "sources": [
       "crew/src/staffing.js",
@@ -1283,7 +1283,8 @@
       "crew/src/terminal/states.js",
       "server/terminal-handoff-state.js",
       "server/terminal-workflow.js",
-      "crew/src/board/staffing-records.js"
+      "crew/src/board/staffing-records.js",
+      "crew/src/limits.js"
     ],
     "proof": [
       [
@@ -1373,6 +1374,14 @@
       [
         "crew/__tests__/adaptive-staffing-board.test.js",
         "rejects an invalid persisted cooldown"
+      ],
+      [
+        "crew/__tests__/global-cooldowns.test.js",
+        "keeps a wait without an announced reset to the run that met it"
+      ],
+      [
+        "crew/__tests__/global-cooldowns.test.js",
+        "lists the limits all runs share, and clears one"
       ],
       [
         "crew/__tests__/adaptive-staffing-board.test.js",

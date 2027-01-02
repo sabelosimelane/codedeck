@@ -92,15 +92,22 @@ function checkChosen(selection) {
   if (Object.hasOwn(selection, 'profile') && !isDevelopmentProfileName(selection.profile)) throw new Error(`crew settings: invalid profile. ${DEVELOPMENT_PROFILE_RULE}`);
 }
 
+/** The name of a member, or an agent of its own. */
+function isReporter(reporter) {
+  const named = value => typeof value === 'string' && value !== '';
+  return named(reporter) || (isObject(reporter) && Object.keys(reporter).length === 3
+    && named(reporter.provider) && named(reporter.model) && (reporter.effort === null || named(reporter.effort)));
+}
+
 /** Refuses a profile an adaptive run cannot pin, naming every field that is wrong. */
-function checkAdaptiveProfile(name, profile) {
+export function checkAdaptiveProfile(name, profile) {
   const wrong = [];
   const check = (condition, field) => { if (!condition) wrong.push(field); };
   check(isObject(profile), 'profile');
   if (isObject(profile)) {
     check(['fixed', 'self'].includes(profile.staffing), 'staffing');
     check(Array.isArray(profile.members) && profile.members.length > 0 && profile.members.every(isObject), 'members');
-    check(typeof profile.reporter === 'string' && profile.reporter !== '', 'reporter');
+    check(isReporter(profile.reporter), 'reporter');
     check(profile.skipPermissions === true, 'skipPermissions');
     check(isObject(profile.limits), 'limits');
     if (isObject(profile.limits)) {

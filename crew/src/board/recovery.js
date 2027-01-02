@@ -45,9 +45,12 @@ const duration = ms => {
 /** Count the union of one member's turns inside the assignment window, including an open turn. */
 export function activeTurnMs(db, runId, round, assignee, since, until) {
   const turns = readRows(db, 'turns', { run_id: runId, round, member_id: assignee });
+  const unseen = new Set(readRows(db, 'events', { run_id: runId, kind: 'turn_unseen' }).map(row => row.subject));
   let activeMs = 0;
   let coveredUntil = since;
   for (const turn of turns.sort((a, b) => Date.parse(a.started_at) - Date.parse(b.started_at))) {
+    // Closed by the next start of a crew that was killed: nobody knows when its work ended.
+    if (unseen.has([turn.round, turn.member_id, turn.number].join(':'))) continue;
     const start = Math.max(coveredUntil, Date.parse(turn.started_at));
     const end = turn.ended_at === null ? until : Math.min(until, Date.parse(turn.ended_at));
     activeMs += Math.max(0, end - start);
