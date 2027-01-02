@@ -166,6 +166,64 @@ export async function listWorktreeCandidates(project, { host, signal } = {}) {
   }
 }
 
+/** A linked worktree of a project, whoever uses it, with every server field checked before display. */
+export function parseProjectWorktree(value, index = 0) {
+  const guard = (valid, field) => { if (!valid) throw new Error(`Invalid project worktree ${index} field ${field}`); };
+  guard(value !== null && typeof value === 'object' && !Array.isArray(value), 'worktree');
+  guard(absolute(value.path), 'path');
+  guard(text(value.name) && !value.name.includes('/'), 'name');
+  guard(text(value.repository) && !value.repository.includes('/'), 'repository');
+  guard(typeof value.own === 'boolean', 'own');
+  guard(value.branch === null || text(value.branch), 'branch');
+  guard(typeof value.head === 'string' && /^[0-9a-f]{40}$/.test(value.head), 'head');
+  guard(typeof value.missing === 'boolean', 'missing');
+  guard(typeof value.locked === 'boolean', 'locked');
+  guard(typeof value.main === 'boolean', 'main');
+  guard(value.task === null || (typeof value.task === 'object' && !Array.isArray(value.task)), 'task');
+  if (value.task !== null) {
+    guard(typeof value.task.id === 'string' && UUID.test(value.task.id), 'task.id');
+    guard(text(value.task.title), 'task.title');
+  }
+  return { path: value.path, name: value.name, repository: value.repository, own: value.own, branch: value.branch, head: value.head,
+    missing: value.missing, locked: value.locked, main: value.main, task: value.task === null ? null : { id: value.task.id, title: value.task.title } };
+}
+
+/** Every linked worktree of a project's repositories, by path. Their sizes are asked for one by one. */
+export async function listProjectWorktrees(project, { host, signal } = {}) {
+  if (!text(project)) throw new TypeError('project must be a nonempty string');
+  const hostQuery = text(host) ? `&host=${encodeURIComponent(host)}` : '';
+  const worktrees = [];
+  for (let page = 0; ; page += 1) {
+    const body = await request(`/project-worktrees?project=${encodeURIComponent(project)}${hostQuery}&page=${page}&size=100&sort=${encodeURIComponent('path,asc')}`, { signal });
+    if (!Array.isArray(body?.data) || body?.page?.currentPage !== page || typeof body.page.hasNextPage !== 'boolean') throw new Error('Invalid project worktrees response');
+    body.data.forEach((entry, index) => worktrees.push(parseProjectWorktree(entry, page * 100 + index)));
+    if (!body.page.hasNextPage) return worktrees;
+  }
+}
+
+/** The disk space of one worktree, which can take seconds. `complete` is false when part of its folder could not be read. */
+export async function getWorktreeSize({ project, host, worktreePath, signal } = {}) {
+  if (!text(project)) throw new TypeError('project must be a nonempty string');
+  if (!absolute(worktreePath)) throw new TypeError('worktreePath must be an absolute path');
+  const hostQuery = text(host) ? `&host=${encodeURIComponent(host)}` : '';
+  const body = await request(`/project-worktrees/size?project=${encodeURIComponent(project)}${hostQuery}&worktreePath=${encodeURIComponent(worktreePath)}`, { signal });
+  const guard = (valid, field) => { if (!valid) throw new Error(`Invalid worktree size field ${field}`); };
+  guard(body?.path === worktreePath, 'path');
+  guard(Number.isSafeInteger(body.sizeBytes) && body.sizeBytes >= 0, 'sizeBytes');
+  guard(typeof body.complete === 'boolean', 'complete');
+  return { path: body.path, sizeBytes: body.sizeBytes, complete: body.complete };
+}
+
+/** Disk space in the largest unit that fits, with one decimal below ten. */
+export function formatDiskSize(bytes) {
+  if (!Number.isFinite(bytes) || bytes < 0) throw new TypeError('bytes must be a size from 0');
+  const units = ['KB', 'MB', 'GB', 'TB'];
+  let value = bytes / 1024;
+  let unit = 0;
+  while (Math.round(value) >= 1024 && unit < units.length - 1) { value /= 1024; unit += 1; }
+  return `${unit > 0 && value < 9.95 ? value.toFixed(1) : Math.round(value)} ${units[unit]}`;
+}
+
 export async function createWorktreeBranch({ project, host, worktreePath, branch }) {
   if (!text(project) || project.length > 200) throw new TypeError('Invalid branch project');
   if (host !== undefined && (!text(host) || host.length > 200)) throw new TypeError('Invalid branch host');
