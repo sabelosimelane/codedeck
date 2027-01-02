@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 import { TaskError } from '../tasks/task-service.js';
 import { isTaskTitle, TASK_STATES, TASK_TITLE_MAX } from '../tasks/task-store.js';
+import { isWorktreePath } from '../tasks/project-worktrees.js';
 import { parseCollectionQuery, paginate } from './collection-query.js';
 
 const BASE = '/api/tasks';
@@ -97,6 +98,22 @@ function candidateView(candidate) {
     uncommittedCount: candidate.uncommittedCount,
     selectable: candidate.selectable,
     reason: candidate.reason === null ? null : reasonView(candidate.reason),
+  };
+}
+
+/** A linked worktree of a project, whoever uses it; spelled out for the same reason as a task. */
+function projectWorktreeView(worktree) {
+  return {
+    path: worktree.path,
+    name: worktree.name,
+    repository: worktree.repository,
+    own: worktree.own,
+    branch: worktree.branch,
+    head: worktree.head,
+    missing: worktree.missing,
+    locked: worktree.locked,
+    main: worktree.main,
+    task: worktree.task === null ? null : { id: worktree.task.id, title: worktree.task.title },
   };
 }
 
@@ -218,6 +235,26 @@ export function createTasksRouter({ service, taskStore, landing, changes } = {})
       : await service.listWorktreeCandidates(query.filters.project);
     const page = paginate(candidates, query);
     res.json({ data: page.data.map(candidateView), page: page.page });
+  }));
+
+  router.get(`${BASE}/project-worktrees`, route(async (req, res) => {
+    const query = parseCollectionQuery(req.query, { sortFields: ['path'], defaultSort: 'path,asc', filters: CANDIDATE_FILTERS }, fieldError);
+    const { project, host } = query.filters;
+    if (project === undefined) throw fieldError('project', 'A project name is required');
+    const page = paginate(await service.listProjectWorktrees(project, host === undefined ? {} : { host }), query);
+    res.json({ data: page.data.map(projectWorktreeView), page: page.page });
+  }));
+
+  // One worktree at a time: a size reads the whole folder, which can take seconds.
+  router.get(`${BASE}/project-worktrees/size`, route(async (req, res) => {
+    const { project, host, worktreePath, ...unknown } = req.query;
+    const errors = Object.keys(unknown).map(field => ({ field, message: 'Unknown query field' }));
+    if (typeof project !== 'string' || !project) errors.push({ field: 'project', message: 'A project name is required' });
+    if (host !== undefined && (typeof host !== 'string' || !host.trim())) errors.push({ field: 'host', message: 'Use a host name' });
+    if (!isWorktreePath(worktreePath)) errors.push({ field: 'worktreePath', message: 'Use an absolute worktree path' });
+    if (errors.length) throw new TaskError('One or more fields failed validation.', 400, errors);
+    const size = await service.measureWorktree({ project, worktreePath, ...(host === undefined ? {} : { host: host.trim() }) });
+    res.json({ path: size.path, sizeBytes: size.sizeBytes, complete: size.complete });
   }));
 
   // What has been merged, newest first. Registered before `/:id`: a task id is a UUID, never this word.

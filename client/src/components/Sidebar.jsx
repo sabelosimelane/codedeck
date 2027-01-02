@@ -1,6 +1,6 @@
 import React, { useState, useRef, useEffect } from 'react';
 import { createPortal } from 'react-dom';
-import { FolderOpen, Plus, Trash2, FolderTree, History, Pencil, Settings, FolderSearch, Archive, ArchiveRestore, ChevronRight, ChevronDown, Search, X, Bell, BellOff, PanelLeftClose, PanelLeftOpen, Keyboard, Hourglass, Play, Copy, MoreVertical, Sun, Moon, Monitor, Server, Bot } from 'lucide-react';
+import { FolderOpen, GitBranch, Plus, Trash2, FolderTree, History, Pencil, Settings, FolderSearch, Archive, ArchiveRestore, ChevronRight, ChevronDown, Search, X, Bell, BellOff, PanelLeftClose, PanelLeftOpen, Keyboard, Hourglass, Play, Copy, MoreVertical, Sun, Moon, Monitor, Server, Bot } from 'lucide-react';
 import { getThemeMode, cycleThemeMode, THEME_CHANGE_EVENT } from '../theme';
 import DirectoryBrowser from './DirectoryBrowser';
 import { EVAL_SETTINGS_HASH, OPEN_EVAL_SETTINGS } from '../utils/evalNavigation';
@@ -10,6 +10,7 @@ import SettingsPanel from './SettingsPanel';
 import ProjectRepositoriesDialog from './ProjectRepositoriesDialog.jsx';
 import ProjectLocationsDialog from './ProjectLocationsDialog.jsx';
 import ChangesDialog from './tasks/ChangesDialog.jsx';
+import WorktreesDialog from './tasks/WorktreesDialog.jsx';
 import { useToast } from './ToastContext';
 import BrandMark from './BrandMark';
 import SidebarSessionRows, { driverColor } from './SidebarSessionRows';
@@ -223,6 +224,7 @@ export default function Sidebar({ activeProjects, waitingProjects = [], openRunC
   const [repositoriesProject, setRepositoriesProject] = useState(null);
   const [locationsProject, setLocationsProject] = useState(null);
   const [changesProject, setChangesProject] = useState(null);
+  const [worktreesProject, setWorktreesProject] = useState(null);
   const [showPerformance, setShowPerformance] = useState(false);
   const [showSettings, setShowSettings] = useState(false);
   const [evalTarget, setEvalTarget] = useState(null);
@@ -564,7 +566,13 @@ export default function Sidebar({ activeProjects, waitingProjects = [], openRunC
     </div>
   );
 
-  // Cross-host project management: Hosts & sync, Repositories, and Changes work on any project.
+  const worktreesMenuItem = (project) => ({
+    label: 'Worktrees…',
+    icon: <GitBranch size={13} />,
+    onClick: () => { setWorktreesProject(project); setOpenProjectMenu(null); },
+  });
+
+  // Cross-host project management: Hosts & sync, Repositories, Worktrees and Changes work on any project.
   const repositoriesMenuItems = (project) => [{
     label: 'Hosts & sync…',
     icon: <Server size={13} />,
@@ -573,7 +581,7 @@ export default function Sidebar({ activeProjects, waitingProjects = [], openRunC
     label: 'Repositories…',
     icon: <FolderTree size={13} />,
     onClick: () => { setRepositoriesProject(project); setOpenProjectMenu(null); },
-  }, {
+  }, worktreesMenuItem(project), {
     label: 'Changes…',
     icon: <History size={13} />,
     onClick: () => { setChangesProject(project.name); setOpenProjectMenu(null); },
@@ -1237,6 +1245,7 @@ export default function Sidebar({ activeProjects, waitingProjects = [], openRunC
                               icon: <Pencil size={13} />,
                               onClick: (e) => startRename(e, project),
                             },
+                            worktreesMenuItem(project),
                             removeMenuItem(project),
                           ])}
                           </div>
@@ -1335,6 +1344,8 @@ export default function Sidebar({ activeProjects, waitingProjects = [], openRunC
           onClose={() => setLocationsProject(null)}
         />
       )}
+
+      {worktreesProject && <WorktreesDialog project={worktreesProject} onClose={() => setWorktreesProject(null)} />}
 
       {changesProject && <ChangesDialog project={changesProject} onClose={() => setChangesProject(null)} />}
 
