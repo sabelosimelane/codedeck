@@ -34,10 +34,10 @@ const reuseRow = (seq,kind,subject,body,actor = 'm1') => ({
 const page = (afterSeq, data = [], hasMore = false) => ({
   afterSeq, data, hasMore, throughSeq:data.at(-1)?.seq ?? afterSeq, asOf:date,
 });
-async function stage(sources, adaptive = true) {
+async function stage(sources, adaptive = true, runFields = {}) {
   const db = new Database(':memory:');
   const runs = createRunStore(db,{interruptOnStart:false,now:()=>date});
-  const run = {id:runId, definition:adaptive ? {adaptive:{intent:'deliver'}} : {}, purpose:'work'};
+  const run = {id:runId, definition:adaptive ? {adaptive:{intent:'deliver'}} : {}, purpose:'work', ...runFields};
   const baseline = {id:randomUUID(),seq:1,kind:'objective',createdAt:date,body:{objectiveId,relation:'scope'}};
   const snapshotId = randomUUID();
   // A snapshot and its immutable journal entries share a sequence with projected board rows.
@@ -63,7 +63,7 @@ async function stage(sources, adaptive = true) {
     expect(response.status).toBe(200);
     return response.json();
   };
-  return {boardRecords,records,runStore,db};
+  return {boardRecords,records,runStore,db,run};
 }
 
 describe('adaptive board records over HTTP', () => {
@@ -137,5 +137,40 @@ describe('adaptive board records over HTTP', () => {
     await boardRecords.tick();
     expect(staffing).not.toHaveBeenCalled();
     expect((await records()).data).toHaveLength(1);
+  });
+
+  it('skips ended runs after a clean read and resumes polling if the run updates', async () => {
+    let failOnce = true;
+    const staffing = vi.fn(async ({afterSeq}) => {
+      if (failOnce) {
+        failOnce = false;
+        throw new Error('temporary outage');
+      }
+      return page(afterSeq);
+    });
+    const reuse = vi.fn(async ({afterSeq}) => page(afterSeq));
+    const {boardRecords,run} = await stage({staffing,reuse}, true, {status:'stopped', updatedAt:date});
+
+    // First tick fails on staffing — run must NOT settle yet.
+    await boardRecords.tick();
+    expect(staffing).toHaveBeenCalledTimes(1);
+    expect(reuse).toHaveBeenCalledTimes(1);
+
+    // Second tick succeeds cleanly — run is now settled.
+    await boardRecords.tick();
+    expect(staffing).toHaveBeenCalledTimes(2);
+    expect(reuse).toHaveBeenCalledTimes(2);
+
+    // Third tick skips the settled ended run completely.
+    await boardRecords.tick();
+    expect(staffing).toHaveBeenCalledTimes(2);
+    expect(reuse).toHaveBeenCalledTimes(2);
+
+    // Resuming the run changes status and updatedAt — polling resumes.
+    run.status = 'running';
+    run.updatedAt = '2026-12-27T19:05:00.000Z';
+    await boardRecords.tick();
+    expect(staffing).toHaveBeenCalledTimes(3);
+    expect(reuse).toHaveBeenCalledTimes(3);
   });
 });
