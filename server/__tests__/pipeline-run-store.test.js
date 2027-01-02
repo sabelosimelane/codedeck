@@ -1286,3 +1286,25 @@ describe('listActive', () => {
     expect(active.every(r => activeStatuses.includes(r.status))).toBe(true);
   });
 });
+
+describe('hydration cache', () => {
+  it('reuses frozen hydrated records when the stored row is unchanged and invalidates on any row change', () => {
+    const { db, store } = setup();
+    const created = store.create(validRun());
+    const [first] = store.list();
+    const [second] = store.list();
+    expect(second).toBe(first);
+    expect(Object.isFrozen(first)).toBe(true);
+    expect(Object.isFrozen(first.steps)).toBe(true);
+
+    // Updating through store.update() produces a fresh record.
+    store.update(created.id, { status: 'running' });
+    const [afterUpdate] = store.list();
+    expect(afterUpdate).not.toBe(first);
+    expect(afterUpdate.status).toBe('running');
+
+    // Direct SQLite mutation without changing updated_at still invalidates and validates.
+    db.prepare('UPDATE pipeline_runs SET definition = ? WHERE id = ?').run('not-json', created.id);
+    expect(() => store.get(created.id)).toThrow();
+  });
+});
