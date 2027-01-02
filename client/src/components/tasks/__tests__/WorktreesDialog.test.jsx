@@ -202,11 +202,29 @@ describe('WorktreesDialog', () => {
 
   it('shows why a removal was refused and keeps the worktree', async () => {
     await openWith(tree('a', MERGED));
-    api.removeProjectWorktree.mockRejectedValue(Object.assign(new Error('A terminal is open in this worktree.'), { reasons: [{ code: 'in_use', message: 'x' }] }));
+    api.removeProjectWorktree.mockRejectedValue(Object.assign(new Error('Close zsh (PID 22) first.'), { reasons: [{ code: 'in_use', message: 'x' }] }));
     fireEvent.click(screen.getByRole('button', { name: 'Remove a' }));
     fireEvent.click(screen.getByRole('button', { name: 'Remove worktree' }));
-    await waitFor(() => expect(toast).toHaveBeenCalledWith({ type: 'error', message: 'A terminal is open in this worktree.' }));
-    await waitFor(() => expect(names()).toEqual(['a']));
+    const alert = await screen.findByRole('alert');
+    expect(alert.textContent).toContain('Cannot remove a');
+    expect(alert.textContent).toContain('zsh (PID 22)');
+    expect(toast).toHaveBeenCalledWith({ type: 'error', message: 'Worktree a was not removed.' });
+    api.removeProjectWorktree.mockResolvedValueOnce({ removed: true, closedTask: null, branchKept: null });
+    fireEvent.click(screen.getByRole('button', { name: 'Remove a' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Remove worktree' }));
+    await screen.findByText(/no worktrees besides/);
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+
+  it('shows an error toast without a banner for non-in_use refusals such as uncommitted changes', async () => {
+    await openWith(tree('a', MERGED));
+    const message = 'This worktree has 2 uncommitted changes. Commit or discard them first.';
+    api.removeProjectWorktree.mockRejectedValueOnce(Object.assign(new Error(message), { reasons: [{ code: 'uncommitted', message }] }));
+    fireEvent.click(screen.getByRole('button', { name: 'Remove a' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Remove worktree' }));
+    await waitFor(() => expect(toast).toHaveBeenCalledWith({ type: 'error', message }));
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(names()).toEqual(['a']);
   });
 
   it('stops asking when closed', async () => {

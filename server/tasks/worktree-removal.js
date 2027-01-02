@@ -10,17 +10,37 @@ import { remove as removeWorktree, resolveHomeRepoPath } from '../pipelines/run-
 import { TaskError } from './task-service.js';
 
 const PROCESS_TIMEOUT_MS = 30_000;
-// The folder every program of this user works in, one a line. Linux has them under /proc; macOS has lsof, which
-// prefixes each with "n" and exits with 1 when it could not read some other program.
-const OPEN_FOLDERS_SCRIPT = 'if [ -e /proc/self/cwd ]; then for p in /proc/[0-9]*/cwd; do readlink "$p"; done; else lsof -a -d cwd -Fn | sed -n "s/^n//p"; fi 2>/dev/null; exit 0';
+// Linux emits the same NUL-delimited records as lsof. Never read command lines.
+const OPEN_FOLDERS_SCRIPT = String.raw`
+if [ -e /proc/self/cwd ]; then
+  for dir in /proc/[0-9]*; do
+    folder=$(readlink "$dir/cwd") || continue
+    command=$(cat "$dir/comm") || continue
+    [ -n "$command" ] || command=unknown
+    printf 'p%s\0c%s\0\nfcwd\0n%s\0\n' "$(basename "$dir")" "$command" "$folder"
+  done
+else
+  # lsof can exit 1 when some processes are inaccessible.
+  lsof -a -d cwd -Fpcn0 || [ "$?" -eq 1 ]
+fi 2>/dev/null`;
 
-function openFolders(execFile) {
+function openPrograms(execFile, target) {
   return new Promise((resolve, reject) => {
     execFile('sh', ['-c', OPEN_FOLDERS_SCRIPT], { timeout: PROCESS_TIMEOUT_MS, encoding: 'utf8', maxBuffer: 10 * 1024 * 1024 }, (error, stdout) => {
-      const folders = String(stdout ?? '').split('\n').filter(line => line.startsWith('/'));
-      // The command itself works somewhere, so an empty answer means nothing could be read.
-      if (error || folders.length === 0) reject(new TaskError('CodeDeck could not tell whether a program is open in this worktree, so it was not removed.', 503, undefined, { cause: error ?? new Error('no working folder was listed') }));
-      else resolve(folders);
+      const fail = cause => reject(new TaskError('CodeDeck could not tell whether a program is open in this worktree, so it was not removed.', 503, undefined, { cause }));
+      if (error) return fail(error);
+      if (!stdout || !stdout.endsWith('\0\n')) return fail(new Error('Missing or incomplete process listing'));
+      const records = stdout.slice(0, -2).split('\0\n');
+      const programs = [];
+      for (let i = 0; i < records.length; i += 2) {
+        const process = /^p([1-9]\d*)\0c([^\0]+)$/.exec(records[i]);
+        const cwd = /^fcwd\0n(\/[^\0]*)$/.exec(records[i + 1]);
+        if (!process || !cwd) return fail(new Error(`Invalid process or working folder at record ${i + 1}`));
+        if (cwd[1] === target || cwd[1].startsWith(target + path.sep)) {
+          programs.push(`${process[2]} (PID ${process[1]})`);
+        }
+      }
+      resolve(programs);
     });
   });
 }
@@ -63,8 +83,12 @@ export function createWorktreeRemoval({ service, landing, isRunWorking } = {}) {
     const { worktree, tools, host } = await inspect(request);
     // It became a task's while this waited; its next removal closes that task.
     if (worktree.task !== null) throw new TaskError(`This worktree now belongs to the task ${worktree.task.title}. Try again.`, 409);
-    const open = (await openFolders(tools.execFile)).some(folder => folder === worktree.path || folder.startsWith(`${worktree.path}${path.sep}`));
-    if (open) throw refusal([{ code: 'in_use', message: 'A terminal, agent or other program is open in this worktree. Close it first.' }]);
+    const programs = await openPrograms(tools.execFile, worktree.path);
+    if (programs.length) {
+      const shown = programs.slice(0, 5);
+      const more = programs.length > shown.length ? ` and ${programs.length - shown.length} more` : '';
+      throw refusal([{ code: 'in_use', message: `In use by ${shown.join(', ')}${more}. Close the listed programs or change their working directory, then try again.` }]);
+    }
     const lost = request.deleteIgnored ? [] : await landing.ignoredAtRisk(worktree.path, worktree.checkout, host);
     if (lost.length) {
       throw refusal([{ code: 'ignored_files', message: `This worktree has files Git ignores that exist nowhere else: ${lost.slice(0, 5).join(', ')}${lost.length > 5 ? `, and ${lost.length - 5} more` : ''}.` }]);

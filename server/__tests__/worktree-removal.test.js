@@ -154,8 +154,45 @@ describe('removing a merged worktree', () => {
     working = false;
     const child = spawn('sleep', ['30'], { cwd: fix, stdio: 'ignore' });
     await new Promise((resolve, reject) => { child.once('spawn', resolve); child.once('error', reject); });
-    try { await refused(['in_use']); }
+    try {
+      const error = await refused(['in_use']);
+      expect(error.message).toContain(`sleep (PID ${child.pid})`);
+    }
     finally { const gone = new Promise(resolve => child.once('exit', resolve)); child.kill(); await gone; }
+    expect(await remove()).toMatchObject({ removed: true });
+  });
+
+  it('identifies programs in the tree and subfolders without disclosing sibling processes', async () => {
+    const { fix, refused } = fixture({ run: (file, args, options, done) => args.some(arg => String(arg).includes('lsof'))
+      ? done(null, `p21\0cclaude\0\nfcwd\0n${fix}\0\np22\0czsh\0\nfcwd\0n${fix}/src\0\np23\0cother\0\nfcwd\0n${fix}-copy\0\n`, '')
+      : execFile(file, args, options, done) });
+    const error = await refused(['in_use']);
+    expect(error.message).toContain('claude (PID 21)');
+    expect(error.message).toContain('zsh (PID 22)');
+    expect(error.message).not.toContain('other');
+  });
+
+  it.each(['p0\0capp\0\nfcwd\0n/tmp', 'p3\0c\0\nfcwd\0n/tmp', 'p3\0capp\0\nfcwd\0nrelative'])('rejects malformed process data %s', async record => {
+    const { remove } = fixture({ run: (file, args, options, done) => args.some(arg => String(arg).includes('lsof'))
+      ? done(null, `p1\0cinit\0\nfcwd\0n/tmp/line\n/second\0\n${record}\0\n`, '') : execFile(file, args, options, done) });
+    await expect(remove()).rejects.toMatchObject({ status: 503 });
+  });
+
+  it('uses an unknown placeholder for blank Linux process names so unrelated processes do not block removal', async () => {
+    const fakeProc = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'codedeck-proc-')));
+    cleanups.push(() => fs.rmSync(fakeProc, { recursive: true, force: true }));
+    fs.mkdirSync(path.join(fakeProc, '42'));
+    fs.symlinkSync('/', path.join(fakeProc, '42', 'cwd'));
+    fs.writeFileSync(path.join(fakeProc, '42', 'comm'), '');
+    fs.mkdirSync(path.join(fakeProc, 'self'));
+    fs.symlinkSync('/', path.join(fakeProc, 'self', 'cwd'));
+    const { remove } = fixture({ run: (file, args, options, done) => {
+      if (args.some(arg => String(arg).includes('lsof'))) {
+        const script = String(args[1]).replaceAll('/proc', fakeProc);
+        return execFile(file, ['-c', script], options, done);
+      }
+      return execFile(file, args, options, done);
+    } });
     expect(await remove()).toMatchObject({ removed: true });
   });
 

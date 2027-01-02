@@ -1,5 +1,18 @@
 # Changelog
 
+## [2027-01-02] - Name the programs that block removing a worktree
+
+### Executive Summary
+* When a worktree cannot be removed because something is open in it, CodeDeck now names the programs and their process numbers, so the owner knows what to close. The message stays in the Worktrees window until the next attempt.
+
+### Technical Details
+* **✨ New Feature:**
+  * `server/tasks/worktree-removal.js` — reads the name, process number and working folder of each program, and lists up to five of those open in the worktree in the `in_use` refusal. A missing, incomplete or malformed listing refuses the removal with 503. A Linux program with a blank name is called `unknown`.
+  * `client/src/components/tasks/WorktreesDialog.jsx` — shows an `in_use` refusal as a banner above the list, with a short error toast. Other refusals keep their toast.
+* **🧪 Tests:**
+  * `server/__tests__/worktree-removal.test.js` — the names and process numbers, programs in subfolders and in a sibling folder, malformed listings and blank names.
+  * `client/src/components/tasks/__tests__/WorktreesDialog.test.jsx` — the banner with its toast, that it goes away after a removal, and another refusal with a toast alone.
+
 ## [2027-01-02] - Change workflow teams on the next iteration
 
 ### Executive Summary

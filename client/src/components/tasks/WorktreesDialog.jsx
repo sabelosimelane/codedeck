@@ -69,6 +69,7 @@ export default function WorktreesDialog({ project, onClose }) {
   const [sizes, setSizes] = useState({});
   const [failure, setFailure] = useState(null);
   const [attempt, setAttempt] = useState(0);
+  const [blocked, setBlocked] = useState(null);
   // The worktree the owner is asked about, and why its ignored files need a second yes.
   const [asked, setAsked] = useState(null);
   const reading = useRef(null);
@@ -88,6 +89,7 @@ export default function WorktreesDialog({ project, onClose }) {
     setWorktrees(null);
     setSizes({});
     setFailure(null);
+    setBlocked(null);
     const read = async () => {
       let listed;
       try { listed = await listProjectWorktrees(name, { host, signal }); }
@@ -120,6 +122,7 @@ export default function WorktreesDialog({ project, onClose }) {
 
   const remove = async () => {
     const { worktree, ignored } = asked;
+    setBlocked(null);
     try {
       const result = await removeProjectWorktree({ project: name, host, worktreePath: worktree.path, deleteIgnored: ignored !== null });
       const closed = result.closedTask?.finished ? `Task ${result.closedTask.title} closed.` : null;
@@ -135,7 +138,12 @@ export default function WorktreesDialog({ project, onClose }) {
     } catch (error) {
       // Only the ignored files stand in the way: the owner may agree to lose them.
       if (ignored === null && error.reasons?.length === 1 && error.reasons[0].code === 'ignored_files') { setAsked({ worktree, ignored: error.reasons[0].message }); return; }
-      showToast({ type: 'error', message: reasonOf(error) });
+      if (error.reasons?.some(reason => reason.code === 'in_use')) {
+        setBlocked({ name: worktree.name, message: reasonOf(error) });
+        showToast({ type: 'error', message: `Worktree ${worktree.name} was not removed.` });
+      } else {
+        showToast({ type: 'error', message: reasonOf(error) });
+      }
       setAsked(null);
     }
   };
@@ -171,6 +179,11 @@ export default function WorktreesDialog({ project, onClose }) {
             {locations.map(location => <option key={location.host} value={location.host}>{location.host === 'local' ? 'local (This Mac)' : location.host} — {location.path}</option>)}
           </Select>
         </Field>
+      )}
+      {blocked && (
+        <Note tone="danger" role="alert" style={{ overflowWrap: 'anywhere' }}>
+          <strong>Cannot remove {blocked.name}</strong> {blocked.message}
+        </Note>
       )}
       {worktrees === null && failure === null && <span style={styles.quiet}>Reading the worktrees…</span>}
       {failure !== null && (
