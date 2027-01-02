@@ -172,7 +172,7 @@ For older reports, the engine strips line numbers from paths and compares task a
 
 Review the affected rules and attempts in the pause message. **Resume** sends the developer the prior check IDs and current findings. The handoff must identify the cause and design change in a `DESIGN` line per rule and name a passing `REGRESSION` test for every recorded case, including cases that passed, plus a positive control. The same named case can reuse its test across rounds. For rounds without recorded cases, name one test per failed round. The prompt supplies the exact lines. Crew runs targeted tests. The engine checks the reported coverage and the workflow verifier independently evaluates the fix and runs full verification.
 
-Each verifier loop also has a **90-minute active budget**. The clock includes verification and subsequent repair work, excludes initial development, owner waits and clean phase handoffs, and counts interrupted work through the last recorded activity. At a failed verification boundary, the engine asks the owner before starting another repair if the budget is spent. It lets a running check finish. **Resume** after the budget message grants a fresh block. A design review by itself leaves the remaining time unchanged. Existing round limits still apply.
+Each verifier loop also has a **180-minute active budget**. The clock includes verification and subsequent repair work, excludes initial development, owner waits and clean phase handoffs, and counts interrupted work through the last recorded activity. At a failed verification boundary, the engine asks the owner before starting another repair if the budget is spent. It lets a running check finish. **Resume** after the budget message grants a fresh block. A design review by itself leaves the remaining time unchanged. Existing round limits still apply.
 
 A full suite that fails only on tests that already failed before the change does not start another round. Verify runs the same suite on the base commit and records the result as proof, and the run pauses for you. Defer the check with a reason and choose **Resume** to close the run as deferred. The deferral covers the failure you saw: if a later pass reports a different one, the run asks you again. Without that proof, or with any failure that the base does not have, the suite goes back for repair as before. CodeDeck checks that the proof names the same command, base and failure text. It does not compare the lists of failing tests itself.
 
@@ -181,7 +181,7 @@ A full suite that fails only on tests that already failed before the change does
 An adaptive delivery has no Design review pause. Its members keep one chain of attempts per rule instead: the first repair, a changed design, one specialist, then a question to the owner. See [the differences](executable-repairs.md#in-an-adaptive-run).
 
 - The two stops for a whole run without progress stand down only while every finding is a product rule of that ledger. One maintenance finding among them brings them back.
-- The 90-minute active budget, the round and phase limits and Stop stay as they are, and come before the next repair.
+- The 180-minute active budget, the round and phase limits and Stop stay as they are, and come before the next repair.
 - Repair records and answers are no part of the times, tokens and costs of an objective. The members' turns for a repair are counted like any other turn.
 
 Not covered: the figures do not say what one rule or one attempt cost. The question in Blocked work names the minutes of each attempt, not its tokens or cost.

@@ -855,10 +855,10 @@ consecutive rounds without an increase raise `loop_back` and then stop with
 source disables the guard and clears its baseline. Resume clears the baseline and gives two
 more rounds. The guard does not apply to `until_complete` passes or the last allowed round.
 
-When another repair is needed after 90 active minutes of verification and rework, the
+When another repair is needed after 180 active minutes of verification and rework, the
 engine stops before dispatch with `stop_reason = active_time_budget`. The step detail
 gives the time spent. Resume records that reason and detail in the audit and grants
-another 90 active minutes. The time waiting for the owner does not consume the grant.
+another 180 active minutes. The time waiting for the owner does not consume the grant.
 A repair that is getting there has longer: 30 minutes more for each check in a row that found fewer
 failures than the one before it, at most 60, and none when a check that failed before fails again.
 

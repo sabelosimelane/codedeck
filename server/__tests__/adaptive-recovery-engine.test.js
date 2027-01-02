@@ -608,7 +608,7 @@ describe('adaptive recovery in the run engine', () => {
     }
   });
 
-  it('keeps the 90-minute active budget ahead of ledger dispatch', async () => {
+  it('keeps the 180-minute active budget ahead of ledger dispatch', async () => {
     let time='2026-12-27T10:00:00.000Z';
     const ctx=setup({now:()=>time,fingerprintSources:async()=>'e'.repeat(64)});
     const run=makeRun(ctx.runStore,{verify:true,returning:true});
