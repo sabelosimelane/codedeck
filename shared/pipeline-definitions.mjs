@@ -880,8 +880,8 @@ export function validateRunStartBody(body, { inputMode = 'descriptive', requireT
 export const ACCEPT_RECOMMENDATIONS_ANSWER = 'Proceed with your recommendations.';
 
 /**
- * What an autonomous run ("Let agents decide") tells a crew when a repair is held after automatic
- * attempts failed. It is intentionally not a bare acceptance so the crew accepts it as concrete
+ * What an autonomous run ("Let agents decide") tells the developing agent when a repair is held after
+ * automatic attempts failed. It is intentionally not a bare acceptance, so it counts as concrete
  * direction for one bounded autonomous retry.
  */
 export const AUTONOMOUS_REPAIR_HOLD_ANSWER = 'Try once more with a different approach: re-read the failing cases, callers and earlier attempts from scratch, change the root-cause fix instead of repeating a failed approach, or revert to the earlier behaviour if the change cannot satisfy the rule.';

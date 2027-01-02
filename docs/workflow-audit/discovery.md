@@ -182,3 +182,19 @@ What the linked cases do not show:
 - On another host there is no file stat. Two readings that agree stand in for it, so an edit that is undone between them is not seen.
 - `server/routes/run-turns.js` is outside the scanned places. Its own cases cover it, and no rule is registered for it.
 - No agent is started. The terminal and its signals are replaced in the engine cases.
+
+## Worktree sizes, run cache and repair holds
+
+Five scanned files changed without updating the snapshot, one of them new. This pass recorded them and added six rules in [engine](engine.json) and [support](support.json).
+
+| Operations | Disposition |
+|---|---|
+| `server/tasks/project-worktrees.js`; `projectWorktreeView` in `server/routes/tasks.js` | Read only: lists with Git and measures with `du`. |
+| `sync` in `server/pipelines/board-records.js` | Ended runs that were read to the end are skipped until they change. |
+| `hydrateRow`, `sameRawRow`, `deepFreeze`, `listActive` in `server/pipelines/run-store.js` | A cache over the stored row, which stays the source of truth. |
+| `decideForOwner` in `server/pipelines/run-engine.js` | Bounded automatic retries of a held repair. |
+| `recheckControl`, `rejectedControl`, `matches` in `server/pipelines/run-engine.js` | Resume rechecks a corrected control against its original receipts. |
+
+What the linked cases do not show:
+
+- No permanent fault probe is registered for these rows.

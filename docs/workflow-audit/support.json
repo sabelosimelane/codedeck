@@ -1611,5 +1611,49 @@
     "proof": [
       ["server/__tests__/terminal-driver-start.test.js", "names the first conflict that applies, in the fixed order"]
     ]
+  },
+  {
+    "id": "project-worktree-sizes",
+    "owner": "Project worktrees",
+    "rule": "Listing a project's worktrees and measuring one only reads. Only a listed worktree is measured, other worktrees inside it are left out, and a size that could not be measured is never reported as one.",
+    "risk": "standard",
+    "sources": [
+      "server/tasks/project-worktrees.js",
+      "server/tasks/task-service.js",
+      "server/routes/tasks.js"
+    ],
+    "proof": [
+      [
+        "server/__tests__/project-worktrees.test.js",
+        "lists a worktree once when two listed repositories share it"
+      ],
+      [
+        "server/__tests__/project-worktrees.test.js",
+        "leaves out other worktrees inside it, which have a size of their own"
+      ],
+      [
+        "server/__tests__/project-worktrees.test.js",
+        "measures only a listed worktree, and refuses one whose folder is gone"
+      ],
+      [
+        "server/__tests__/project-worktrees.test.js",
+        "says so when part of the folder could not be read, as while files are being deleted"
+      ]
+    ]
+  },
+  {
+    "id": "board-records-settled",
+    "owner": "Board records",
+    "rule": "An ended run is read until both feeds were read cleanly, then left alone until the run changes. A failed read never settles it.",
+    "risk": "standard",
+    "sources": [
+      "server/pipelines/board-records.js"
+    ],
+    "proof": [
+      [
+        "server/__tests__/adaptive-board-records.test.js",
+        "skips ended runs after a clean read and resumes polling if the run updates"
+      ]
+    ]
   }
 ]

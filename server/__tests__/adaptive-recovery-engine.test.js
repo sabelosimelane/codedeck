@@ -1,8 +1,6 @@
 import { createHash } from 'node:crypto';
 import { obligationsFile } from '../../shared/adaptive-workflow.mjs';
 import { AUTONOMOUS_REPAIR_HOLD_ANSWER, MAX_AUTONOMOUS_HOLD_RETRIES } from '../../shared/pipeline-definitions.mjs';
-import { HOLD_ADVICE } from '../../shared/owner-questions.mjs';
-import { isBareAcceptance } from '../../crew/src/service-questions.js';
 
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -505,7 +503,8 @@ describe('adaptive recovery in the run engine', () => {
   });
 
   it('handles a repair hold autonomously when agents decide and stops cleanly once bounded retries are exhausted', async () => {
-    expect(isBareAcceptance(AUTONOMOUS_REPAIR_HOLD_ANSWER, HOLD_ADVICE)).toBe(false);
+    // The board's own test (adaptive-recovery-prompts.test.js) proves that it takes these exact words as an answer.
+    expect(AUTONOMOUS_REPAIR_HOLD_ANSWER).toBe('Try once more with a different approach: re-read the failing cases, callers and earlier attempts from scratch, change the root-cause fix instead of repeating a failed approach, or revert to the earlier behaviour if the change cannot satisfy the rule.');
     let generation = 1;
     const recoveryHolds = vi.fn(async () => [{
       boardId: 'board-1',

@@ -238,7 +238,8 @@ function run(workspace, links, fault) {
       fault.id + ' escaped or failed outside its expected assertion');
     console.log('Detected fault ' + fault.id);
   } else {
-    check(!out.status && report.success === true, workspace + ' proof failure ' + failed.map(hit => hit.path + ' ' + hit.title).join(', '));
+    check(!out.status && report.success === true, workspace + ' proof failure ' + failed.map(hit => hit.path + ' ' + hit.title
+      + '\n' + (hit.failureMessages ?? []).join('\n').slice(0, 2000)).join('\n'));
     console.log(workspace + ' linked cases passed: ' + report.numPassedTests);
   }
   return hits;

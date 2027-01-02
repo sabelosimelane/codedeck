@@ -2239,5 +2239,79 @@
         "looks at the pinned list again after a backend restart: "
       ]
     ]
+  },
+  {
+    "id": "run-record-cache",
+    "owner": "Run store",
+    "rule": "A cached run is used only while its stored row is unchanged, and callers cannot change it. Any change to the row is read and checked again. Work that asks for active runs gets exactly those.",
+    "risk": "critical",
+    "sources": [
+      "server/pipelines/run-store.js"
+    ],
+    "proof": [
+      [
+        "server/__tests__/pipeline-run-store.test.js",
+        "reuses frozen hydrated records when the stored row is unchanged and invalidates on any row change"
+      ],
+      [
+        "server/__tests__/pipeline-run-store.test.js",
+        "returns only active runs and skips hydrating ended runs"
+      ]
+    ]
+  },
+  {
+    "id": "autonomous-repair-hold",
+    "owner": "Run engine",
+    "rule": "When agents decide, a held repair gets a bounded number of automatic retries, also when the same question comes again. After that the run stops for lack of progress.",
+    "risk": "critical",
+    "sources": [
+      "server/pipelines/run-engine.js",
+      "shared/pipeline-definitions.mjs"
+    ],
+    "proof": [
+      [
+        "server/__tests__/adaptive-recovery-engine.test.js",
+        "handles a repair hold autonomously when agents decide and stops cleanly once bounded retries are exhausted"
+      ],
+      [
+        "server/__tests__/adaptive-recovery-engine.test.js",
+        "bounds autonomous repair hold retries even when the same generation is re-asked"
+      ]
+    ]
+  },
+  {
+    "id": "final-pass-report",
+    "owner": "Run engine",
+    "rule": "A handoff at the pass limit is checked before it is accepted, also when the agent signals CONTINUE. An earlier pass may still continue.",
+    "risk": "critical",
+    "sources": [
+      "server/pipelines/run-engine.js",
+      "server/pipelines/run-machine.js"
+    ],
+    "proof": [
+      [
+        "server/__tests__/pipeline-run-engine.test.js",
+        "returns a duplicate control to the developer before accepting a one-pass CONTINUE"
+      ],
+      [
+        "server/__tests__/pipeline-run-engine.test.js",
+        "allows a non-final CONTINUE and checks the report at the actual pass limit"
+      ]
+    ]
+  },
+  {
+    "id": "corrected-control-resume",
+    "owner": "Run engine",
+    "rule": "Resume accepts a corrected control of a rejected handoff only when nothing else changed and the original receipts still hold, and does not apply the repair again.",
+    "risk": "critical",
+    "sources": [
+      "server/pipelines/run-engine.js"
+    ],
+    "proof": [
+      [
+        "server/__tests__/adaptive-recovery-engine.test.js",
+        "rechecks a corrected control after transfer retries without reapplying the repair"
+      ]
+    ]
   }
 ]
