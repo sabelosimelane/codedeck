@@ -773,6 +773,16 @@ export function validateRunStartBody(body, { inputMode = 'descriptive', requireT
 export const ACCEPT_RECOMMENDATIONS_ANSWER = 'Proceed with your recommendations.';
 
 /**
+ * What an autonomous run ("Let agents decide") tells a crew when a repair is held after automatic
+ * attempts failed. It is intentionally not a bare acceptance so the crew accepts it as concrete
+ * direction for one bounded autonomous retry.
+ */
+export const AUTONOMOUS_REPAIR_HOLD_ANSWER = 'Try once more with a different approach: re-read the failing cases, callers and earlier attempts from scratch, change the root-cause fix instead of repeating a failed approach, or revert to the earlier behaviour if the change cannot satisfy the rule.';
+
+/** Maximum number of autonomous retries CodeDeck grants on a repair hold when agents decide. */
+export const MAX_AUTONOMOUS_HOLD_RETRIES = 1;
+
+/**
  * What a review or verification step is told when it asks: checking never waits for the owner. Fixed limits
  * stand in for the owner's caution, since a tester often asks before it starts something of its own.
  */

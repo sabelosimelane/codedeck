@@ -7,7 +7,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import Database from 'better-sqlite3';
-import { ACCEPT_RECOMMENDATIONS_ANSWER, VERIFY_ALONE_ANSWER } from '../../shared/pipeline-definitions.mjs';
+import { ACCEPT_RECOMMENDATIONS_ANSWER, AUTONOMOUS_REPAIR_HOLD_ANSWER, VERIFY_ALONE_ANSWER } from '../../shared/pipeline-definitions.mjs';
 import { createAnswerStore } from '../pipelines/answer-store.js';
 import { createDecisionStore } from '../pipelines/decision-store.js';
 import { createNoteStore } from '../pipelines/note-store.js';
@@ -405,8 +405,8 @@ it('adaptive-owner-question: a blocked repair in the same request opens no way f
   expect(w.typed()).toEqual([]);
 });
 
-it('adaptive-owner-question: a blocked repair alone is still answered in words', async () => {
-  const w = world({ verify: false });
+it('adaptive-owner-question: a blocked repair alone is still answered in words when agents do not decide', async () => {
+  const w = world({ verify: false, agentsDecide: false });
   await w.start();
   const hold = 'The rule still fails. Go on?';
   vi.spyOn(w.relay, 'openHolds').mockResolvedValue([{ question: hold, options: [] }]);
@@ -414,6 +414,26 @@ it('adaptive-owner-question: a blocked repair alone is still answered in words',
   await w.paused();
   await w.engine.answer(w.run.id, 'Use the other parser');
   expect(w.typed()).toEqual(['Use the other parser']);
+});
+
+it('adaptive-owner-question: a blocked repair alone is handled autonomously with bounded retries when agents decide', async () => {
+  const w = world({ verify: false, agentsDecide: true });
+  await w.start();
+  const hold = 'The rule still fails. Go on?';
+  let generation = 1;
+  vi.spyOn(w.relay, 'openHolds').mockImplementation(async () => [{
+    boardId: 'board-1', ruleId: 'R1', key: 'rule.still.fails', questionId: `board-1:Q${generation + 3}`,
+    generation, state: 'open', question: hold, options: [],
+  }]);
+  w.ask(['1. [Q4] ' + hold, `   Recommended: ${HOLD_ADVICE}`]);
+  await vi.waitFor(() => expect(w.typed()).toEqual([AUTONOMOUS_REPAIR_HOLD_ANSWER]));
+  expect(w.runStore.get(w.run.id).status).toBe('running');
+
+  generation = 2;
+  w.ask(['1. [Q5] ' + hold, `   Recommended: ${HOLD_ADVICE}`]);
+  await vi.waitFor(() => expect(w.runStore.get(w.run.id).status).toBe('stopped'));
+  expect(w.runStore.get(w.run.id).stopReason).toBe('no_progress');
+  expect(w.typed()).toEqual([AUTONOMOUS_REPAIR_HOLD_ANSWER]);
 });
 
 it.each(['permission', 'behaviour', 'intake'])('adaptive-owner-question: records a %s question about the request only when it is intake', async kind => {
