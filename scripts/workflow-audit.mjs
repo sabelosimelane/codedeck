@@ -220,6 +220,17 @@ function fullSuite(workspace) {
   }
 }
 
+/** Why a proof run failed. A file can fail without a failed assertion, and an error outside every test stands only in stderr. */
+export function proofFailure(workspace, out, report) {
+  const files = report.testResults.filter(result => result.status === 'failed').map(result => {
+    const path = relative('.', result.name);
+    const cases = result.assertionResults.filter(item => item.status === 'failed')
+      .map(item => path + ' ' + item.title + '\n' + (item.failureMessages ?? []).join('\n').slice(0, 2000));
+    return cases.length ? cases.join('\n') : path + '\n' + (result.message ?? '').slice(0, 2000);
+  });
+  return [workspace + ' proof failure (' + (out.signal ?? 'exit ' + out.status) + ')', ...files, 'stderr:', (out.stderr ?? '').slice(-3000)].join('\n');
+}
+
 function run(workspace, links, fault) {
   if (links === null) return fullSuite(workspace);
   const files = [...new Set(links.map(([file]) => file.slice(workspace.length + 1)))];
@@ -232,14 +243,12 @@ function run(workspace, links, fault) {
   check(out.stdout.trim().startsWith('{'), workspace + ' did not return a Vitest report');
   const report = JSON.parse(out.stdout);
   const hits = report.testResults.flatMap(result => result.assertionResults.map(item => ({...item, path: relative('.', result.name)})));
-  const failed = hits.filter(hit => hit.status === 'failed');
   if (fault) {
     check(out.status === 1 && detected(hits.filter(hit => hit.path === fault.test), fault.title),
       fault.id + ' escaped or failed outside its expected assertion');
     console.log('Detected fault ' + fault.id);
   } else {
-    check(!out.status && report.success === true, workspace + ' proof failure ' + failed.map(hit => hit.path + ' ' + hit.title
-      + '\n' + (hit.failureMessages ?? []).join('\n').slice(0, 2000)).join('\n'));
+    check(out.status === 0 && report.success === true, proofFailure(workspace, out, report));
     console.log(workspace + ' linked cases passed: ' + report.numPassedTests);
   }
   return hits;
