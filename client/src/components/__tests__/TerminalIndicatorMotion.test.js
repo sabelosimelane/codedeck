@@ -87,4 +87,19 @@ describe('terminal activity indicators', () => {
   it('keeps a pulse on the assistant icon, which cannot draw an arc', () => {
     expect(animationName('svg.terminal-dot-busy')).toBe('terminalPulse');
   });
+
+  it('animates phase-track-pulse with compositor-only properties (transform/opacity)', () => {
+    const phaseCss = readFileSync(resolve(dirname(fileURLToPath(import.meta.url)), '../phase-track.css'), 'utf8');
+    const match = phaseCss.match(/@keyframes\s+phase-track-pulse\s*\{([\s\S]*?)\}\s*\}/);
+    expect(match).not.toBeNull();
+    const props = [...match[1].matchAll(/([a-z-]+)\s*:/gi)].map(m => m[1].toLowerCase());
+    expect(props.length).toBeGreaterThan(0);
+    expect(props.filter(p => p !== 'transform' && p !== 'opacity')).toEqual([]);
+  });
+
+  it('pauses animations when the page is hidden', () => {
+    const hiddenRule = styles.find(rule => rule.selectorText.includes('html[data-page-hidden="true"]'));
+    expect(hiddenRule).toBeDefined();
+    expect(hiddenRule.style.getPropertyValue('animation-play-state')).toBe('paused');
+  });
 });
