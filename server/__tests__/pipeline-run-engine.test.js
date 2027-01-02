@@ -4748,14 +4748,14 @@ describe('createRunEngine — a loop of steps', () => {
       engineExtras:{
         prepareNotes:vi.fn(), fingerprintSources:async()=> 'a'.repeat(64),
         readNote:async ({stepIndex})=>{
-          if (stepIndex===1) elapsed = 91*60_000;
+          if (stepIndex===1) elapsed = 181*60_000;
           return {status:'present',content:stepIndex===1 ? 'REPAIR 1 AC2 | Detector.kt | incorrect result' : '# Changed'};
         },
       },
     }});
     expect(run).toMatchObject({status:'stopped',stopReason:'active_time_budget',currentStepIndex:0});
     expect(script.starts).toHaveLength(2);
-    expect(run.steps[0].detail).toMatch(/^Verification and rework budget reached.*Resume.*90/);
+    expect(run.steps[0].detail).toMatch(/^Verification and rework budget reached.*Resume.*180/);
     expect(ctx.runStore.lastAuditDetail(run.id,0,'stop')).toBe(run.steps[0].detail);
     elapsed += 154 * 60_000;
     await ctx.engine.resume(run.id);
