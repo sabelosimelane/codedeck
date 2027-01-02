@@ -4,6 +4,7 @@ import { checkedEstimate } from '../../shared/staffing-estimate.mjs';
 import { projectReuseRecords, projectStaffingRecords, RECORD_STATES, validateRecordIdentity } from './adaptive-visibility.js';
 
 export const BOARD_RECORD_KIND = 'board_visibility';
+const ENDED = new Set(['complete', 'stopped', 'error']);
 
 const line = value => typeof value === 'string' && value.trim() !== '' && value.length <= 1000 && !/[\x00-\x1f\x7f]/.test(value);
 const integer = value => Number.isSafeInteger(value);
@@ -72,6 +73,8 @@ export function createBoardRecords({db,runStore,staffing,reuse,now = () => new D
   const objectives = runStore.quality.objectives;
   const outages = new Map();
   const cursors = new Map();
+  // Ended runs that were read to the end, at the revision they were read at.
+  const settled = new Map();
   let timer;
   let running;
   let stopped = false;
@@ -108,35 +111,46 @@ export function createBoardRecords({db,runStore,staffing,reuse,now = () => new D
       let page;
       do {
         page = await source({workflowRunId:runId,afterSeq,size:100});
-        if (stopped) return;
+        if (stopped) return false;
         if (page.afterSeq !== afterSeq || page.throughSeq !== (page.data.at(-1)?.seq ?? afterSeq)
           || (page.hasMore && page.throughSeq <= afterSeq)) throw new Error('Invalid ' + feed + ' cursor');
         afterSeq = page.throughSeq;
         rows.push(...page.data);
       } while (page.hasMore);
     } catch {
-      if (stopped) return;
+      if (stopped) return false;
       warn('Board ' + feed + ' read failed for ' + runId);
       if (!outages.has(key)) {
         save(runId,[{id:'gap:'+randomUUID(),seq:1,kind:'proof',state:'blocked',createdAt:now(),missing:[{field:feed}]}]);
         outages.set(key,true);
       }
-      return;
+      return false;
     }
     // The adapter validates each page. Replay from zero restores the cursor without a second checkpoint.
     if (rows.length) save(runId,project(rows, feed === 'reuse' ? read(runId) : []));
     cursors.set(key,afterSeq);
     outages.delete(key);
+    return true;
   }
 
   async function sync() {
     for (const id of objectives.runIds()) {
       if (stopped) return;
-      if (!runStore.get(id)?.definition?.adaptive) continue;
-      await Promise.all([
+      const run = runStore.get(id);
+      if (!run?.definition?.adaptive) continue;
+      if (settled.has(id) && run.updatedAt === settled.get(id)) continue;
+      const [staffingOk, reuseOk] = await Promise.all([
         collect(id,'staffing',staffing,projectStaffingRecords),
         collect(id,'reuse',reuse,projectReuseRecords),
       ]);
+      if (stopped) return;
+      const current = runStore.get(id);
+      if (staffingOk && reuseOk && ENDED.has(run.status) && run.updatedAt !== undefined
+        && current && ENDED.has(current.status) && current.updatedAt === run.updatedAt) {
+        settled.set(id, run.updatedAt);
+      } else {
+        settled.delete(id);
+      }
     }
   }
 
