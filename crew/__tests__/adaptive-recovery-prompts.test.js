@@ -96,6 +96,8 @@ describe('the crew’s own recovery questions', () => {
 
   it.each([
     'Yes, and refuse expired sessions outright.', 'Refuse expired sessions.', 'Proceed with your recommendations. But use the offline fixture.', 'No.',
+    // What CodeDeck answers by itself when agents decide (AUTONOMOUS_REPAIR_HOLD_ANSWER): nothing here may import it.
+    'Try once more with a different approach: re-read the failing cases, callers and earlier attempts from scratch, change the root-cause fix instead of repeating a failed approach, or revert to the earlier behaviour if the change cannot satisfy the rule.',
   ])('takes "%s" as an answer', answer => {
     expect(isBareAcceptance(answer, 'Leave it blocked.')).toBe(false);
   });

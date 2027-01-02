@@ -51,7 +51,7 @@ import { coveredList } from './review-scope.js';
 import { planEarlierTerminalMuting, planRunTerminalMuting } from './run-terminal-muting.js';
 import { notePath, writeCommitNote as defaultWriteCommitNote, prepare as defaultPrepareNotes, readNote as defaultReadNote, statCheckSupport as defaultStatCheckSupport, readInitialReview as defaultReadInitialReview, writeFeedback as defaultWriteFeedback, writeBrief as defaultWriteBrief } from './run-notes.js';
 import { listAttachmentCopiesAtRisk as defaultListAttachmentsAtRisk, verifyAttachmentCopies as defaultVerifyAttachments } from './attachment-verify.js';
-import { ACCEPT_RECOMMENDATIONS_ANSWER, VERIFY_ALONE_ANSWER, isRoundsPerPhase, liveAgentChangeTiming, countedRounds, loopLimitReached, NO_PROGRESS_ROUNDS, restartPhaseBudget, settlePhaseBudget, validateRunTimeouts } from '../../shared/pipeline-definitions.mjs';
+import { ACCEPT_RECOMMENDATIONS_ANSWER, AUTONOMOUS_REPAIR_HOLD_ANSWER, MAX_AUTONOMOUS_HOLD_RETRIES, VERIFY_ALONE_ANSWER, isRoundsPerPhase, liveAgentChangeTiming, countedRounds, loopLimitReached, NO_PROGRESS_ROUNDS, restartPhaseBudget, settlePhaseBudget, validateRunTimeouts } from '../../shared/pipeline-definitions.mjs';
 import { UNSENT_DRAFT_OBSERVATION } from '../../shared/agent-reliability.mjs';
 import { stepCapturesPlan, captureGeneratedPlan } from './quality-service.js';
 import { COVERAGE_PREFIX, openHandoffChannel } from './handoff-channel.js';
@@ -1260,16 +1260,18 @@ export function createRunEngine({
       return false;
     }
 
-    const replacement = depleted.nextAgent ?? fallback;
+    const replacement = depleted.nextAgentRound ? fallback : depleted.nextAgent ?? fallback;
     const next = applyEvent(run, { type: 'quota_takeover', pass, at: now() });
     const steps = run.definition.steps.map((step, i) => {
       if (i === index) {
         const { nextAgent, ...definition } = step;
         next.steps[i] = progressForAgent(next.steps[i], step.agent, replacement);
-        return { ...definition, agent: replacement };
+        return { ...(step.nextAgentRound ? step : definition), agent: replacement };
       }
       const timing = liveAgentChangeTiming(run.status, run.definition.steps, run.steps, index, i);
-      if (timing === null || step.nextAgent || step.agent.assignment?.source !== 'team' || step.agent.id !== depleted.agent.id) return step;
+      if (timing === null || step.agent.assignment?.source !== 'team' || step.agent.id !== depleted.agent.id) return step;
+      // A next-round choice leaves the rest of this round on the depleted team.
+      if (step.nextAgent && !(step.nextAgentRound && timing === 'dispatch')) return step;
       const successor = eligibleFallback(run, step);
       if (!successor) {
         next.steps[i].quotaBlocked = reason;
@@ -1844,19 +1846,40 @@ export function createRunEngine({
     const identifier = workflow.signalIdentifier();
     const moved = () => handle.stopped || handle.stopRequested || handle.workflow !== workflow || workflow.signalIdentifier() !== identifier
       || runStore.get(runId)?.status !== 'running';
+    let autonomousHold = null;
     if (!verifies && adaptiveDelivery(run) && developmentNode(defStep)) {
+      let holds;
       try {
         if (!recoveryHolds) throw new Error('the recovery hold reader is not configured');
-        if ((await recoveryHolds(runId)).length) return false;
+        holds = await recoveryHolds(runId);
       } catch (error) {
         console.warn(`[pipeline-run] recovery holds unavailable for ${runId}: ${error.message}`);
         return false;
       }
       if (moved()) return true;
+      if (holds.length > 0) {
+        if (!run.definition.agentsDecide || defStep.askOwner === true) return false;
+        const matched = inputRequest.questions !== null
+          ? holds.find(hold => typeof hold.question === 'string' && asksOnly(inputRequest, hold))
+          : null;
+        if (protects && !matched) return false;
+        const hold = matched ?? holds.find(one => one.state !== 'answered') ?? holds[0];
+        if (hold.state === 'answered') return false;
+        const generation = Number.isInteger(hold.generation) && hold.generation >= 1 ? hold.generation : 1;
+        const holdKey = `${hold.boardId ?? 'board'}:${hold.ruleId ?? hold.questionId ?? 'hold'}`;
+        const priorRetries = Math.max(generation - 1, handle.autonomousHoldRetries?.get(holdKey) ?? 0);
+        if (priorRetries >= MAX_AUTONOMOUS_HOLD_RETRIES) {
+          const label = hold.ruleId && hold.key ? `${hold.ruleId} (${hold.key})` : (hold.ruleId ?? hold.questionId ?? 'blocked repair');
+          const progressDetail = `Autonomous repair hold retry limit reached for ${label} after ${priorRetries} autonomous ${priorRetries === 1 ? 'retry' : 'retries'}.`;
+          persistTransition(runId, { type: 'stop', reason: 'no_progress', progressDetail, repairKey: progressDetail, at: now() });
+          return 'stopped';
+        }
+        autonomousHold = { holdKey, nextCount: priorRetries + 1 };
+      }
     }
     let refusal = null;
     let review = null;
-    if (protects) {
+    if (protects && !autonomousHold) {
       try {
         review = await requireDecisions().review(run, stepIndex, inputRequest);
       } catch (error) {
@@ -1871,8 +1894,8 @@ export function createRunEngine({
     const pass = `${stepIndex}:${run.steps[stepIndex].attempt}:${snapshot.iteration}`;
     const answered = handle.testerAnswers?.pass === pass ? handle.testerAnswers.count : 0;
     // An agent that asks again in the same pass was not helped by the first answer.
-    if (verifies || refusal ? answered >= MAX_ANSWERS_PER_PASS : handle.decidedIdentifier === identifier) return false;
-    const answer = refusal ?? (verifies ? VERIFY_ALONE_ANSWER : ACCEPT_RECOMMENDATIONS_ANSWER);
+    if (!autonomousHold && (verifies || refusal ? answered >= MAX_ANSWERS_PER_PASS : handle.decidedIdentifier === identifier)) return false;
+    const answer = autonomousHold ? AUTONOMOUS_REPAIR_HOLD_ANSWER : (refusal ?? (verifies ? VERIFY_ALONE_ANSWER : ACCEPT_RECOMMENDATIONS_ANSWER));
 
     // Stop, a closed terminal or the agent moving on ends the wait; nothing is submitted then.
     const waits = () => !handle.stopped && !handle.stopRequested && handle.workflow === workflow && workflow.snapshot().status === 'needs_input'
@@ -1896,6 +1919,7 @@ export function createRunEngine({
             truncated: inputRequest.truncated,
             answer,
           });
+          if (autonomousHold) (handle.autonomousHoldRetries ??= new Map()).set(autonomousHold.holdKey, autonomousHold.nextCount);
           if (verifies || refusal) handle.testerAnswers = { pass, count: answered + 1 };
         },
       });
@@ -1907,7 +1931,7 @@ export function createRunEngine({
       return false;
     }
     // The identifier the agent now signals under: asking again under it is asking again in this pass.
-    if (sent) handle.decidedIdentifier = workflow.signalIdentifier();
+    if (sent && !autonomousHold) handle.decidedIdentifier = workflow.signalIdentifier();
     return true;
   }
 
@@ -2276,7 +2300,8 @@ export function createRunEngine({
     const run = runStore.get(runId);
     if (handle.stopped || handle.stopRequested || handle.agentRestart || !run
       || !['running', 'needs_input'].includes(run.status) || run.currentStepIndex !== stepIndex
-      || run.steps[stepIndex].attempt !== attempt || !run.definition.steps[stepIndex].nextAgent) return false;
+      || run.steps[stepIndex].attempt !== attempt || !run.definition.steps[stepIndex].nextAgent
+      || run.definition.steps[stepIndex].nextAgentRound) return false;
     if (run.steps[stepIndex].iteration !== pass) throw new Error('The completed pass changed before agent reassignment.');
     if (run.status === 'needs_input') persistTransition(runId, { type: 'input_received', at: now() });
     persistTransition(runId, { type: 'agent_switched', at: now() });
@@ -2679,7 +2704,9 @@ export function createRunEngine({
         const inputRequest = await readInputRequest(runId, current);
         // Stop, or the terminal closing, may have ended the run while the screen was read.
         if (runStore.get(runId)?.status !== 'running') return { terminal: false };
-        if (await decideForOwner(runId, current, inputRequest, snapshot)) return { terminal: false };
+        const decision = await decideForOwner(runId, current, inputRequest, snapshot);
+        if (decision === 'stopped') return { terminal: true };
+        if (decision) return { terminal: false };
         if (getHandle(runId).stopRequested || runStore.get(runId)?.status !== 'running') return { terminal: false };
         persistTransition(runId, { type: 'needs_input', inputRequest, at: now() });
       }

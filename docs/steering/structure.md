@@ -55,6 +55,8 @@ codedeck/
 │   │   ├── task-service.js   # Plans and creates tasks; discovers and adopts existing Git worktrees; opens terminals; renames
 │   │   ├── task-landing.js   # Live Git status and commit, merge, pull request and close; nothing forced
 │   │   ├── task-changes.js   # What was merged: a merged task with the note its run's last step wrote; nothing stored
+│   │   ├── project-worktrees.js # Every linked worktree of a project's repositories, its last update and whether it is merged, and the disk space of one (`du`); read live, nothing stored
+│   │   ├── worktree-removal.js # Removes a merged worktree: checks again, closes its task, or refuses while a program is open in it
 │   │   ├── main-changes.js   # Moves Main's uncommitted changes into a new task as its first commit, then clears Main
 │   │   ├── task-terminals.js # Closes a finished task's terminals: those opened in it and those its runs used
 │   │   ├── task-naming.js    # Names a task started without a title from its run's first step note, with the session-naming CLI
@@ -106,6 +108,7 @@ codedeck/
 │       │   └── WorktreeGroupHeader.jsx # Sidebar row for Main or a task: title, run status and progress
 │       │   ├── tasks/
 │       │   │   ├── ChangesDialog.jsx  # A project's merged tasks, newest first, with their summaries
+│       │   │   ├── WorktreesDialog.jsx # A project's linked worktrees with their disk space, measured three at a time; removes a merged one
 │       │   │   ├── NewTaskDialog.jsx  # Title input for a new task
 │       │   │   ├── NewTaskFields.jsx  # The title input and repository list of a new task, shared with the Run workflow dialog
 │       │   │   ├── TaskLandingBar.jsx # How a task stands in Git, and Commit / Merge / PR / Close / Rename

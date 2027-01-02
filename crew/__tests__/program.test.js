@@ -58,6 +58,26 @@ describe('the terminal program', () => {
     await run.done;
   });
 
+  // A closed terminal can take the input away before its hang-up signal is handled; nothing else keeps an idle program alive then.
+  it.each([
+    ['ends', input => input.emit('end')],
+    ['cannot be read any more, as on Linux', input => input.emit('error', Object.assign(new Error('read EIO'), { code: 'EIO' }))],
+  ])('leaves as on a hang-up when its input %s', async (_name, lose) => {
+    const run = start();
+    lose(run.input);
+    await expect(run.done).resolves.toBeUndefined();
+    expect(run.calls).toEqual([['stop', undefined]]);
+    run.done.hangUp();
+    lose(run.input);
+    expect(run.calls).toHaveLength(1);
+  });
+
+  it('fails when its input fails for another reason', async () => {
+    const run = start();
+    run.input.emit('error', Object.assign(new Error('read EBADF'), { code: 'EBADF' }));
+    await expect(run.done).rejects.toThrow('EBADF');
+  });
+
   it('only lets a waiting pass resume itself', () => {
     const run = start();
     run.paste(prompt(ID));

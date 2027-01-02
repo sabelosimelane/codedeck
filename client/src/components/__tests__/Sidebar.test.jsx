@@ -14,6 +14,7 @@ vi.mock('lucide-react', () => {
     Plus: Icon,
     Trash2: Icon,
     FolderTree: Icon,
+    GitBranch: Icon,
     History: Icon,
     Pencil: Icon,
     Settings: Icon,
@@ -137,6 +138,21 @@ describe('Sidebar', () => {
     expect(fetch.mock.calls.map(call => call[0])).toContain('/api/tasks/changes?project=Alpha&page=0&size=20&sort=mergedAt,desc');
     fireEvent.click(view.getByText('Done'));
     expect(view.queryByRole('dialog', { name: 'Changes in Alpha' })).toBeNull();
+    vi.unstubAllGlobals();
+  });
+
+  it('opens the worktrees of an active, waiting or shelved project from its menu', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => ({ ok: true, status: 200, json: async () => ({ data: [], page: { currentPage: 0, size: 100, totalElements: 0, totalPages: 0, hasNextPage: false } }) })));
+    const view = renderSidebar({ activeProjects: [{ name: 'Alpha', path: '/tmp/alpha' }], waitingProjects: [{ name: 'Beta', path: '/tmp/beta' }], shelvedProjects: [{ name: 'Gamma', path: '/tmp/gamma' }] });
+    for (const name of ['Alpha', 'Beta', 'Gamma']) {
+      if (!view.queryByLabelText(`Project actions for ${name}`)) fireEvent.click(view.getByText(/Shelved/));
+      fireEvent.click(view.getByLabelText(`Project actions for ${name}`));
+      fireEvent.click(view.getByText('Worktrees…'));
+      expect(view.getByRole('dialog', { name: `Worktrees of ${name}` })).toBeTruthy();
+      await waitFor(() => expect(view.getByText(`${name} has no worktrees besides its own checkout.`)).toBeTruthy());
+      fireEvent.click(view.getByText('Done'));
+      expect(view.queryByRole('dialog', { name: `Worktrees of ${name}` })).toBeNull();
+    }
     vi.unstubAllGlobals();
   });
 

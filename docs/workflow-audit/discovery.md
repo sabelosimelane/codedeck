@@ -182,3 +182,39 @@ What the linked cases do not show:
 - On another host there is no file stat. Two readings that agree stand in for it, so an edit that is undone between them is not seen.
 - `server/routes/run-turns.js` is outside the scanned places. Its own cases cover it, and no rule is registered for it.
 - No agent is started. The terminal and its signals are replaced in the engine cases.
+
+## Worktree sizes, run cache and repair holds
+
+Five scanned files changed without updating the snapshot, one of them new. This pass recorded them and added six rules in [engine](engine.json) and [support](support.json).
+
+| Operations | Disposition |
+|---|---|
+| `server/tasks/project-worktrees.js`; `projectWorktreeView` in `server/routes/tasks.js` | Read only: lists with Git and measures with `du`. |
+| `sync` in `server/pipelines/board-records.js` | Ended runs that were read to the end are skipped until they change. |
+| `hydrateRow`, `sameRawRow`, `deepFreeze`, `listActive` in `server/pipelines/run-store.js` | A cache over the stored row, which stays the source of truth. |
+| `decideForOwner` in `server/pipelines/run-engine.js` | Bounded automatic retries of a held repair. |
+| `recheckControl`, `rejectedControl`, `matches` in `server/pipelines/run-engine.js` | Resume rechecks a corrected control against its original receipts. |
+
+What the linked cases do not show:
+
+- No permanent fault probe is registered for these rows.
+
+## Worktree standing and removal
+
+Removing a merged worktree from the Worktrees dialog added one source and two rules in [support](support.json).
+
+| Operations | Disposition |
+|---|---|
+| `standing`, `lastUpdate`, `neverMoved`, `branchOf` in `server/tasks/project-worktrees.js` | Read only: Git without optional locks, and the times of changed files. |
+| `remove`, `inspect`, `removeFree`, `openFolders` in `server/tasks/worktree-removal.js`; the DELETE route in `server/routes/tasks.js` | Deletes a folder after reading every reason not to again. |
+| `exclusive`, `ignoredAtRisk` in `server/tasks/task-landing.js` | Removal waits its turn among the landing actions and uses their check of ignored files. |
+
+What the linked cases do not show:
+
+- A program that starts in the folder between the check and the removal is not seen. Git then still refuses changed or untracked files.
+- Programs of another user cannot be seen.
+- No permanent fault probe is registered for these rows.
+
+## Team change on the next iteration
+
+Changing a run's team for its next iteration added `isLiveAssignmentStatus` in `shared/pipeline-definitions.mjs`, a pure reading of the run's status. The rule for the change is in [engine](engine.json). No permanent fault probe is registered for it.

@@ -538,6 +538,12 @@ export function createTaskLanding({
   };
 
   return {
+    /** Runs an action that changes a repository after the landing actions before it, and before the next. */
+    exclusive: serial,
+
+    /** Ignored files that removing a worktree's folder would lose, for a worktree that is no task's. */
+    ignoredAtRisk: (worktreePath, checkout, host) => listIgnoredAtRisk(worktreePath, checkout, toolsFor(host)),
+
     /** Resolves once no landing action is running or waiting, including ones queued while this waited. */
     async idle() {
       let seen;

@@ -14,6 +14,7 @@ import { holdsWorktree } from '../pipelines/run-worktree-hold.js';
 import { isRepositoryName, isTaskTitle, TASK_TITLE_MAX } from './task-store.js';
 import { getProjectLocation, LOCAL_HOST, normalizeHostName, normalizeProject } from '../project-config.js';
 import { syncProjectLocation } from '../git-sync-service.js';
+import { createProjectWorktrees } from './project-worktrees.js';
 
 export class TaskError extends Error {
   constructor(message, status, errors, options) {
@@ -671,6 +672,8 @@ export function createTaskService({
   let queue = Promise.resolve();
   return {
     plan,
+    // Every linked worktree of a project, also those a task or a run uses, and the disk space of one.
+    ...createProjectWorktrees({ resolveProject, taskStore }),
     async listWorktreeCandidates(projectName, options = {}) {
       return (await candidateRecords(projectName, options?.host)).map(({ repositoryPath, checkout, baseBranch, ...publicCandidate }) => publicCandidate);
     },

@@ -12,6 +12,7 @@ vi.mock('lucide-react', () => {
     Plus: Icon,
     Trash2: Icon,
     FolderTree: Icon,
+    GitBranch: Icon,
     History: Icon,
     Pencil: Icon,
     Settings: Icon,

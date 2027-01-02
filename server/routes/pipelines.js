@@ -22,6 +22,7 @@ import {
   validateTeamChange,
   firstReassignableStep,
   liveAgentChangeTiming,
+  isLiveAssignmentStatus,
   assignedAgentId,
   isDevelopmentStep,
   teamMemberForRole,
@@ -2734,6 +2735,7 @@ export function createPipelinesRouter(deps) {
     if (run.updatedAt !== expectedUpdatedAt) throw conflict();
     const stopped = computeActions(run).resume;
     const developmentOptOut = body.developmentOptOut ?? run.definition.developmentOptOut;
+    if (body.nextIteration && !isLiveAssignmentStatus(run.status)) throw conflict();
     if (!stopped && body.developmentOptOut !== undefined) {
       throw new PipelineError('Stop the run to change its automatic development setting.', 409);
     }
@@ -2753,9 +2755,9 @@ export function createPipelinesRouter(deps) {
         throw new PipelineError(step.name + ' uses automatic development. To choose an individual agent, opt out in Change team while stopped.', 409);
       }
     }
-    if (!stopped) {
+    if (!stopped && !body.nextIteration) {
       const names = Object.keys(stepOverrides);
-      if (!['pending', 'running', 'needs_input', 'awaiting_approval', 'limit_paused'].includes(run.status)
+      if (!isLiveAssignmentStatus(run.status)
         || teamId !== undefined || names.length !== 1) {
         throw new PipelineError('Only one step can change agents while the run is active', 409);
       }
@@ -2769,7 +2771,7 @@ export function createPipelinesRouter(deps) {
       requireSoloDeveloper(developmentOptOut, run.definition.steps[index], agent);
       requireIndependentVerifier(run, run.definition.steps[index], agent);
       const replacement = attributedAgent(agentAtOverrideEffort(agent, override), 'override', null);
-      const { nextAgent, ...step } = run.definition.steps[index];
+      const { nextAgent, nextAgentRound, ...step } = run.definition.steps[index];
       if (agent.id === (nextAgent ?? step.agent).id && replacement.launchCommand === (nextAgent ?? step.agent).launchCommand) return run;
 
       const progress = [...run.steps];
@@ -2803,10 +2805,15 @@ export function createPipelinesRouter(deps) {
       }
     }
 
+    // Keep the entire in-flight loop on its original lineup, including nodes
+    // that have not dispatched yet. A later independent step can start fresh.
+    const roundEnd = body.nextIteration ? run.definition.steps.findLastIndex((step, index) =>
+      index >= run.currentStepIndex && step.repeat.mode === 'loop_back'
+      && step.repeat.toStepIndex <= run.currentStepIndex) : -1;
     const progress = [...run.steps];
     const steps = run.definition.steps.map((step, index) => {
       if (index < first || step.kind !== 'node') return step;
-      if (managed(step)) return replaceRemainingAgent(run, index, progress, developer);
+      if (managed(step)) return stopped ? replaceRemainingAgent(run, index, progress, developer) : step;
       if (!Object.hasOwn(stepOverrides, step.name) && !(team && step.role)) {
         requireSoloDeveloper(developmentOptOut, step, step.nextAgent ?? step.agent);
         return step;
@@ -2818,6 +2825,10 @@ export function createPipelinesRouter(deps) {
       const replacement = snapshotNodeAgent(agent, source, team, step.role, agentStore, stepOverrides[step.name]);
       requireSoloDeveloper(developmentOptOut, step, replacement);
       requireIndependentVerifier(run, step, replacement);
+      if (index <= roundEnd) return { ...step, nextAgent: replacement, nextAgentRound: true };
+      if (body.nextIteration && index === run.currentStepIndex && progress[index].status !== 'pending') {
+        return { ...step, nextAgent: replacement };
+      }
       return replaceRemainingAgent(run, index, progress, replacement);
     });
     const selected = team && steps.some((step, index) => step !== run.definition.steps[index]

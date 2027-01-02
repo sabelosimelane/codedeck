@@ -34,7 +34,7 @@ export function replaceRemainingAgent(run, index, progress, replacement) {
   const step = run.definition.steps[index];
   if (index < run.currentStepIndex) return { ...step, nextAgent: replacement };
   progress[index] = progressForAgent(progress[index], step.agent, replacement);
-  const { nextAgent, ...previous } = step;
+  const { nextAgent, nextAgentRound, ...previous } = step;
   return { ...previous, agent: replacement };
 }
 

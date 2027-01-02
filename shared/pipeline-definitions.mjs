@@ -724,6 +724,8 @@ export function firstReassignableStep(steps, current) {
 
 const LIVE_ASSIGNMENT_STATUSES = new Set(['pending', 'running', 'needs_input', 'awaiting_approval', 'limit_paused']);
 
+export const isLiveAssignmentStatus = status => LIVE_ASSIGNMENT_STATUSES.has(status);
+
 export function liveAgentChangeTiming(status, definitions, progress, current, index) {
   if (!LIVE_ASSIGNMENT_STATUSES.has(status) || definitions[index]?.kind !== 'node') return null;
   const step = progress[index];
@@ -740,7 +742,10 @@ export function liveAgentChangeTiming(status, definitions, progress, current, in
 
 export function validateTeamChange(body) {
   const errors = [];
-  if (!rejectUnknown(errors, body, ['expectedUpdatedAt', 'teamId', 'stepOverrides', 'developmentOptOut'])) return errors;
+  if (!rejectUnknown(errors, body, ['expectedUpdatedAt', 'teamId', 'stepOverrides', 'developmentOptOut', 'nextIteration'])) return errors;
+  if (Object.hasOwn(body, 'nextIteration') && body.nextIteration !== true) {
+    add(errors, 'nextIteration', 'Use true to change the next iteration');
+  }
   const stamp = body.expectedUpdatedAt;
   if (typeof stamp !== 'string' || Number.isNaN(Date.parse(stamp)) || new Date(stamp).toISOString() !== stamp) {
     add(errors, 'expectedUpdatedAt', 'Use the timestamp of the run being edited');
@@ -878,6 +883,16 @@ export function validateRunStartBody(body, { inputMode = 'descriptive', requireT
 
 /** The answer that accepts every recommendation an agent listed with its questions. */
 export const ACCEPT_RECOMMENDATIONS_ANSWER = 'Proceed with your recommendations.';
+
+/**
+ * What an autonomous run ("Let agents decide") tells the developing agent when a repair is held after
+ * automatic attempts failed. It is intentionally not a bare acceptance, so it counts as concrete
+ * direction for one bounded autonomous retry.
+ */
+export const AUTONOMOUS_REPAIR_HOLD_ANSWER = 'Try once more with a different approach: re-read the failing cases, callers and earlier attempts from scratch, change the root-cause fix instead of repeating a failed approach, or revert to the earlier behaviour if the change cannot satisfy the rule.';
+
+/** Maximum number of autonomous retries CodeDeck grants on a repair hold when agents decide. */
+export const MAX_AUTONOMOUS_HOLD_RETRIES = 1;
 
 /**
  * What a review or verification step is told when it asks: checking never waits for the owner. Fixed limits

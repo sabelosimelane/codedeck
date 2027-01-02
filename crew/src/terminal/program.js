@@ -135,13 +135,16 @@ export function runTerminal({ input, output, version, createDriver }) {
   input.on('data', chunk => {
     for (const event of reader.push(chunk)) dispatch(event);
   });
+  /** The terminal closed or the process was asked to end (Spec §10.5). */
+  const hangUp = () => {
+    if (over) return;
+    driver.stop();
+    leaveWith();
+  };
+  // A closed terminal can take the input away before its signal is handled. An idle program has nothing
+  // else to wait for, so Node would end it before it cleared up. Linux reports the closed terminal as EIO.
+  input.on('end', hangUp);
+  input.on('error', error => (error.code === 'EIO' ? hangUp() : leaveWith(error)));
   input.resume();
-  return Object.assign(done, {
-    /** The terminal closed or the process was asked to end (Spec §10.5). */
-    hangUp: () => {
-      if (over) return;
-      driver.stop();
-      leaveWith();
-    },
-  });
+  return Object.assign(done, { hangUp });
 }

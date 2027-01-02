@@ -1,9 +1,10 @@
+import { resolve } from 'node:path';
 import test from 'node:test';
 import { execFileSync } from 'node:child_process';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import * as audit from './workflow-audit.mjs';
-import { discover, inventory, validate, reconcile, detected } from './workflow-audit.mjs';
+import { discover, inventory, validate, reconcile, detected, proofFailure } from './workflow-audit.mjs';
 
 const path = 'server/pipelines/run-machine.js';
 const evidence = 'server/__tests__/sample.test.js';
@@ -322,4 +323,16 @@ test('today\'s shared modules are followed from their importers', () => {
   for (const file of ['shared/naming-providers.mjs', 'shared/suggestion-protocol.mjs', 'shared/prompt-suggestions.mjs',
     'shared/staffing-estimate.mjs', 'shared/todo-repositories.mjs']) assert.ok(files.includes(file), file);
   assert.equal(new Set(files).size, files.length);
+});
+
+test('a failed proof run says what failed, also when no assertion did', () => {
+  const report = { success: false, testResults: [
+    { name: resolve('server/a.test.js'), status: 'passed', message: '', assertionResults: [{ title: 'works', status: 'passed' }] },
+    { name: resolve('server/b.test.js'), status: 'failed', message: 'Cannot find module x', assertionResults: [] },
+    { name: resolve('server/c.test.js'), status: 'failed', message: '', assertionResults: [{ title: 'adds', status: 'failed', failureMessages: ['expected 1 to be 2'] }] },
+  ] };
+  const text = proofFailure('server', { status: 1, signal: null, stderr: 'hint\nUnhandled Rejection: worker ended' }, report);
+  for (const part of ['server proof failure', 'exit 1', 'server/b.test.js', 'Cannot find module x', 'server/c.test.js adds', 'expected 1 to be 2', 'Unhandled Rejection: worker ended']) assert.ok(text.includes(part), part);
+  assert.ok(!text.includes('a.test.js'));
+  assert.ok(proofFailure('crew', { status: null, signal: 'SIGKILL', stderr: 'x'.repeat(9000) }, { testResults: [] }).includes('SIGKILL'));
 });
