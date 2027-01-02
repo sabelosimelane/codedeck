@@ -1198,6 +1198,14 @@ export function createRunEngine({
     });
   }
 
+  const ACTIVE_WORKFLOW_STATUSES = new Set(['running', 'resetting', 'needs_input']);
+
+  function stopActiveWorkflow(handle, workflow = handle?.workflow) {
+    if (!workflow || !ACTIVE_WORKFLOW_STATUSES.has(workflow.snapshot?.().status)) return;
+    handle.stopRequested = true;
+    workflow.stop?.();
+  }
+
   function failRun(runId, message) {
     const current = runStore.get(runId);
     if (!current || !['pending', 'running', 'needs_input', 'limit_paused'].includes(current.status)) {
@@ -2705,7 +2713,10 @@ export function createRunEngine({
         // Stop, or the terminal closing, may have ended the run while the screen was read.
         if (runStore.get(runId)?.status !== 'running') return { terminal: false };
         const decision = await decideForOwner(runId, current, inputRequest, snapshot);
-        if (decision === 'stopped') return { terminal: true };
+        if (decision === 'stopped') {
+          stopActiveWorkflow(getHandle(runId));
+          return { terminal: true };
+        }
         if (decision) return { terminal: false };
         if (getHandle(runId).stopRequested || runStore.get(runId)?.status !== 'running') return { terminal: false };
         persistTransition(runId, { type: 'needs_input', inputRequest, at: now() });
@@ -3218,6 +3229,7 @@ export function createRunEngine({
             } catch (failErr) {
               console.error(`[pipeline-run] failRun after transition error failed for ${runId}:`, failErr);
             }
+            stopActiveWorkflow(handle);
             settleWorkflow();
           }
         });
@@ -3394,6 +3406,7 @@ export function createRunEngine({
         } catch (failErr) {
           console.error(`[pipeline-run] failRun after dialog watch error failed for ${runId}:`, failErr);
         }
+        stopActiveWorkflow(handle, workflow);
         settleWorkflow();
       });
 
@@ -3498,6 +3511,7 @@ export function createRunEngine({
         } catch (failErr) {
           console.error(`[pipeline-run] failRun after dialog watch error failed for ${runId}:`, failErr);
         }
+        stopActiveWorkflow(handle, workflow);
         settleWorkflow();
       });
 
@@ -4154,6 +4168,7 @@ export function createRunEngine({
               } catch (failErr) {
                 console.error(`[pipeline-run] failRun after transition error failed for ${run.id}:`, failErr);
               }
+              stopActiveWorkflow(handle);
               settleWorkflow();
             }
           });

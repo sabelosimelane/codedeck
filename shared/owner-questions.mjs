@@ -241,7 +241,7 @@ export function isShown(request, question) {
 }
 
 /** What the program of the members advises for a blocked repair. A test keeps it the same as theirs. */
-export const HOLD_ADVICE = 'Say what to change: your answer allows one more attempt.';
+export const HOLD_ADVICE = 'Pick an option or explain what to change (your reply allows one more repair attempt).';
 /** Whether a request is about this blocked repair and says nothing else. */
 export function asksOnly({ questions, truncated }, { question, options }) {
   if (questions === null || truncated) return false;

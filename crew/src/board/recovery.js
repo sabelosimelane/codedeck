@@ -21,14 +21,14 @@ const MOST_REMAINING = 30;
 const PLACES = ' members ';
 const REPLACED = 'Closed without an answer: the blocked repair was asked about again or is over.';
 const REASONS = {
-  specialist_failed: 'The first repair, a changed approach and a fresh specialist have all failed.',
-  no_specialist: 'The first repair and a changed approach have failed, and no other member can take it as a specialist.',
-  owner_attempt_failed: 'The attempt you allowed has failed too.',
+  specialist_failed: 'Three automatic attempts (initial fix, redesign, and a fresh specialist) all failed.',
+  no_specialist: 'Two automatic attempts (initial fix and redesign) failed, and no other member is available to retry.',
+  owner_attempt_failed: 'The retry you approved also failed.',
 };
 const OPTIONS = [
-  'Try once more, the way I describe',
-  'Ask for less, as I describe, and try once more',
-  'Go back to the earlier behaviour in one more attempt',
+  'Try again with my instructions (describe what to change)',
+  'Narrow the requirement and try again (describe what to relax)',
+  'Revert to the previous behaviour',
 ];
 
 const cut = (value, most) => (value.length <= most ? value : `${value.slice(0, most - 6)} (cut)`);
@@ -281,13 +281,14 @@ export function createRecovery({
       pieces: rawPieces(run), heldIds: rawPieces(run).filter(piece => chain.pieces.includes(piece.id) && !OVER.includes(piece.status)).map(piece => piece.id),
     });
     const question = cut([
-      `Repair blocked: ${ruleId}, ${oneLine(chain.key, 120)}. ${REASONS[reason]}`,
+      `Repair blocked: ${ruleId} — ${oneLine(chain.key, 120)}`,
+      REASONS[reason],
       chain.risk ? `Risk: ${oneLine(chain.risk, 120)}` : null,
       `Still failing: ${failing.map(name => oneLine(name, 60)).join('; ') || 'not named'}`,
-      dependants.length ? `Waiting for it: ${dependants.join(', ')}` : null,
-      ...attempts.map(one => `Attempt ${one.n} (${one.stage}, ${one.assignee}, ${attemptTime(run.id, all, ruleId, one)}): ${oneLine(one.approach ?? 'no other approach named', 90)}: ${one.result ?? 'not finished'}`),
+      dependants.length ? `Blocked downstream: ${dependants.join(', ')}` : null,
+      ...attempts.map(one => `- Attempt ${one.n} (${one.stage}, ${one.assignee}, ${attemptTime(run.id, all, ruleId, one)}): ${oneLine(one.approach ?? 'no specific approach recorded', 90)}: ${one.result ?? 'not finished'}`),
     ].filter(Boolean).join('\n'), 1000);
-    const questionId = addQuestion(run, 'service', { question, recommended: 'Say what to change: your answer allows one more attempt.', options: OPTIONS });
+    const questionId = addQuestion(run, 'service', { question, recommended: 'Pick an option or explain what to change (your reply allows one more repair attempt).', options: OPTIONS });
     write(run, 'service', 'repair_hold', ruleId, {
       generation, reason, questionId, question, options: OPTIONS, remaining: failing.slice(0, MOST_REMAINING), attempts: attempts.length,
     });

@@ -1,5 +1,27 @@
 # Changelog
 
+## [2027-01-02] - Clearer blocked-repair questions, and Resume after a failed run
+
+### Executive Summary
+* When a repair is blocked, the question to the owner now reads as separate lines in plain words: what is blocked, why, what still fails, what waits on it and each attempt. A run that stopped at the automatic retry limit, or failed on an error, also stops its terminal workflow, so Resume starts it again instead of being refused because a workflow was still running in that terminal.
+
+### Technical Details
+* **🐛 Bug Fix:**
+  * **Problem:** a run that stopped at the autonomous repair-hold retry limit, or failed on a transition or dialog-watch error, left its terminal workflow active, so Resume was refused with "A workflow is already running in this terminal."
+  * **Solution:** `server/pipelines/run-engine.js` — a `stopActiveWorkflow` helper stops a workflow that is still running, resetting or waiting for input, on the retry-limit stop and on the four error paths (fresh and reattached steps).
+* **✨ New Feature:**
+  * `crew/src/board/recovery.js` — the blocked-repair question has the rule, the reason, the risk, the failing cases, the blocked work and each attempt on a line of its own, with reworded reasons, options and advice.
+  * `crew/src/terminal/screen.js` — a question of several lines is printed as indented lines instead of being run together.
+  * `crew/src/prompts.js` — members are asked to write owner questions in plain language: what is blocked, the choice and the trade-off.
+  * `client/src/components/tasks/RunHoldsPanel.jsx`, `client/src/components/tasks/run-holds.css` — Blocked work keeps the question's line breaks, uses the same reason wording, and leaves the reason out where the question already says it.
+* **🛠️ Codebase:**
+  * `shared/owner-questions.mjs` — `HOLD_ADVICE` follows the crew's new advice sentence.
+* **🧪 Tests:**
+  * `server/__tests__/adaptive-recovery-engine.test.js` — Resume after the retry-limit stop and after each of the four error paths; fixtures use the new wording.
+  * `crew/__tests__/adaptive-recovery-board.test.js`, `crew/__tests__/adaptive-recovery-rounds.test.js` — the full question text, options and advice.
+  * `crew/__tests__/screen.test.js` — a question of several lines on the screen.
+  * `client/src/components/tasks/__tests__/RunHoldsPanel.test.jsx` — the reason wording, and that it is not shown twice.
+
 ## [2027-01-02] - Draw terminals with WebGL
 
 ### Executive Summary

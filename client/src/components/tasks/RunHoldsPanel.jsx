@@ -7,9 +7,9 @@ export const REFRESH_MS = 5000;
 const STATE = { open: 'Waiting for you', answered: 'Answer sent', applied: 'Applied', superseded: 'Replaced by a newer question' };
 const RESULT = { merged: 'merged, waiting for the retest', failed: 'failed', unable: 'could not do it', verified: 'verified' };
 const REASON = {
-  specialist_failed: 'The specialist attempt failed.',
-  no_specialist: 'No specialist could be assigned.',
-  owner_attempt_failed: 'The attempt made on your answer failed.',
+  specialist_failed: 'Three automatic attempts (initial fix, redesign, and a fresh specialist) all failed.',
+  no_specialist: 'Two automatic attempts (initial fix and redesign) failed, and no other member is available to retry.',
+  owner_attempt_failed: 'The retry you approved also failed.',
 };
 const NOT_WORKING = ['stopped', 'interrupted', 'error'];
 
@@ -29,7 +29,7 @@ function Hold({ hold, draft, onDraft, onSend, busy, stale }) {
   const body = (
     <>
       <div>{`Risk: ${hold.risk ?? 'not recorded'}`}</div>
-      <div>{REASON[hold.reason]}</div>
+      {!hold.question.includes(REASON[hold.reason]) && <div>{REASON[hold.reason]}</div>}
       {scope === null ? <div>Affected work: not recorded</div> : (
         <div className="task-hold-scope">
           <span>{`Blocked: ${names(scope.pieces)}`}</span>

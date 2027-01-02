@@ -66,6 +66,7 @@ describe('adaptive-recovery blocked work in the task view', () => {
     expect(text).toContain('R1');
     expect(text).toContain('session.fresh');
     expect(text).toContain('Risk: A stale session may publish');
+    expect(text).toContain('Three automatic attempts (initial fix, redesign, and a fresh specialist) all failed.');
     expect(text).toContain('Attempt 1, repair by m2: Check before the read (failed)');
     expect(text).toContain('Attempt 2, specialist by m4: Check inside the write lock (could not do it)');
     expect(within(screen.getByRole('list', { name: 'Cases still failing for R1' })).getByRole('listitem').textContent)
@@ -76,6 +77,13 @@ describe('adaptive-recovery blocked work in the task view', () => {
     expect(text).toContain('How should publishing treat an expired session?');
     expect(screen.getByRole('status').textContent).toBe('R1: Waiting for you');
     expect(field().getAttribute('maxLength')).toBe('1000');
+  });
+
+  it('does not repeat the reason sentence when hold.question already includes it', async () => {
+    const reason = 'Three automatic attempts (initial fix, redesign, and a fresh specialist) all failed.';
+    load(view(holdFixture({ question: `Repair blocked: R1 — session.fresh\n${reason}\nStill failing: expired` })));
+    await show();
+    expect(region().textContent.split(reason)).toHaveLength(2);
   });
 
   it('says what is unknown instead of leaving it out', async () => {
