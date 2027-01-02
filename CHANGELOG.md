@@ -1,5 +1,19 @@
 # Changelog
 
+## [2027-01-02] - Draw terminals with WebGL
+
+### Executive Summary
+* Terminals are drawn by the graphics card when the browser offers one, to take drawing work off the page. Where it is not available, or is lost later, they are drawn as before.
+
+### Technical Details
+* **✨ New Feature:**
+  * `client/src/utils/terminalRenderer.js` — loads the WebGL renderer onto a terminal, and leaves xterm's DOM renderer in place when WebGL is unavailable or its context is lost.
+  * `client/src/components/Terminal.jsx` — loads it once the terminal is open, and makes the terminal opaque, which the renderer needs.
+* **🛠️ Codebase:**
+  * `client/package.json`, `package-lock.json` — add `@xterm/addon-webgl` 0.18.
+* **🧪 Tests:**
+  * `client/src/utils/__tests__/terminalRenderer.test.js`, `client/src/components/__tests__/TerminalRenderer.test.jsx` — loading, a lost context, both failures, a missing terminal and the order after opening.
+
 ## [2027-01-02] - Name the programs that block removing a worktree
 
 ### Executive Summary
