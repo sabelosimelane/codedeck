@@ -91,6 +91,7 @@ describe('PipelineRunsBar visual states', () => {
     expect(pill.getAttribute('data-status')).toBe(status);
     const root = view.getByTestId('pipeline-runs-bar');
     expect(Boolean(view.queryByRole('button', { name: 'Stop' }))).toBe(!['interrupted', 'stopped', 'error', 'complete'].includes(status));
+    expect(Boolean(view.queryByRole('button', { name: 'Change team' }))).toBe(status !== 'complete');
     const primary = root.querySelectorAll('.pipeline-run-primary');
     if (['resume', 'continue', 'cleanup'].includes(action)) expect([...primary].map(button => button.textContent)).toEqual([action === 'cleanup' ? 'Clean up worktree' : action[0].toUpperCase() + action.slice(1)]);
     else if (action === null) expect(primary).toHaveLength(0);

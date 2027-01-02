@@ -327,7 +327,7 @@ export default function PipelineRunsBar({
               {run.actions?.continue && (
                 <button type="button" onClick={() => onContinue(run.id)} className={status.primaryAction === 'continue' ? 'pipeline-run-primary' : undefined}>{run.limitPause?.upgradeOnResume ? 'Resume with updated limits' : 'Continue'}</button>
               )}
-              {run.actions?.resume && <ChangeRunTeam run={run} />}
+              <ChangeRunTeam run={run} />
             {run.actions?.resume && (
                 <button type="button" onClick={() => setPendingConfirm({ runId: run.id, kind: 'resume' })} className={status.primaryAction === 'resume' ? 'pipeline-run-primary' : undefined}>Resume</button>
               )}

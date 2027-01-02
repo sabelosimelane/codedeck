@@ -126,6 +126,7 @@ function buildRunView(run, decisionCount, runProgress, latestNotes, inheritedSes
         ...(defStep.agent.assignment && { agentSource: defStep.agent.assignment.source }),
         ...(defStep.agent.fallbackAgent && { fallbackAgent: publicRoleFallback(defStep.agent.fallbackAgent) }),
         ...(defStep.nextAgent && {
+          ...(defStep.nextAgentRound && { nextAgentRound: true }),
           nextAgentId: defStep.nextAgent.id,
           nextAgentName: defStep.nextAgent.name,
           nextAgentEffort: parseLaunchCommand(defStep.nextAgent.launchCommand)?.effort || null,
