@@ -73,8 +73,11 @@ async function lastUpdate(execFile, worktreePath, changed) {
 /** Whether a worktree has stood at one commit since its branch, or itself without one, was made: it has no work to merge. */
 async function neverMoved(execFile, { path: worktreePath, branch, head }) {
   const log = (await output(execFile, 'git', ['-C', worktreePath, 'log', '--walk-reflogs', '--format=%H %gs', branch === null ? 'HEAD' : `refs/heads/${branch}`, '--'])).split('\n').filter(Boolean);
-  // Git forgets old entries, so a branch counts as new only when the log still begins with its making.
-  return log.length > 0 && log.every(line => line.startsWith(head)) && (branch === null || log.at(-1).slice(head.length + 1).startsWith('branch: Created'));
+  if (log.length === 0 || !log.every(line => line.startsWith(head))) return false;
+  const oldest = log.at(-1).slice(head.length + 1);
+  // Git forgets old entries, so a branch counts as new only when the log still begins with its making. A HEAD log can lack
+  // the making of its worktree from the start: the Claude app's do. One that begins with a commit made there has work.
+  return branch === null ? !/^(commit|cherry-pick|revert)\b/.test(oldest) : oldest.startsWith('branch: Created');
 }
 
 /** How a worktree stands now. What Git cannot say is null, and one unreadable worktree does not hide the others. */

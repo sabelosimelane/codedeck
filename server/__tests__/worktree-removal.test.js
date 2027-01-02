@@ -77,6 +77,27 @@ describe('how a listed worktree stands', () => {
     for (const target of [fresh, detached]) expect(await facts(target)).toMatchObject({ commitsAhead: 0, merged: false });
   });
 
+  it.each(['commit', 'cherry-pick', 'revert'])('is merged when it left its branch and its HEAD log begins with its one %s', async kind => {
+    const { app, fix, facts } = fixture();
+    // Some tools make a worktree without a log entry for it, so that its first own commit is the oldest entry.
+    const log = git(fix, 'rev-parse', '--path-format=absolute', '--git-path', 'logs/HEAD');
+    const own = fs.readFileSync(log, 'utf8').trim().split('\n').at(-1);
+    expect(own).toContain('\tcommit: fix.txt');
+    fs.writeFileSync(log, `${own.replace('\tcommit:', `\t${kind}:`)}\n`);
+    git(fix, 'switch', '--detach');
+    expect(git(app, 'worktree', 'list', '--porcelain')).toContain('detached');
+    expect(await facts(fix)).toMatchObject({ branch: null, commitsAhead: 0, merged: true });
+  });
+
+  it('is not merged when it left its branch without a commit and its HEAD log does not show its making', async () => {
+    const { app, root, facts } = fixture();
+    const fresh = path.join(root, 'fresh');
+    git(app, 'worktree', 'add', '-b', 'feature/new', fresh);
+    fs.writeFileSync(git(fresh, 'rev-parse', '--path-format=absolute', '--git-path', 'logs/HEAD'), '');
+    git(fresh, 'switch', '--detach');
+    expect(await facts(fresh)).toMatchObject({ branch: null, commitsAhead: 0, merged: false });
+  });
+
   it('is merged also when an old merged branch was checked out again', async () => {
     const { app, fix, facts } = fixture();
     git(app, 'worktree', 'remove', fix);
