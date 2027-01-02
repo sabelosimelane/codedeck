@@ -9,6 +9,13 @@ import './styles/global.css';
 initTheme();
 registerServiceWorker();
 
+const syncPageVisibility = () => {
+  if (document.visibilityState === 'hidden') document.documentElement.dataset.pageHidden = 'true';
+  else delete document.documentElement.dataset.pageHidden;
+};
+syncPageVisibility();
+document.addEventListener('visibilitychange', syncPageVisibility);
+
 ReactDOM.createRoot(document.getElementById('root')).render(
   <React.StrictMode>
     <PerformanceProvider><App /></PerformanceProvider>

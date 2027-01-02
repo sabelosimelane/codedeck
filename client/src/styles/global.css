@@ -342,6 +342,12 @@ svg.terminal-dot-busy {
   to { transform: scaleX(1); }
 }
 
+html[data-page-hidden="true"] *,
+html[data-page-hidden="true"] *::before,
+html[data-page-hidden="true"] *::after {
+  animation-play-state: paused !important;
+}
+
 @media (prefers-reduced-motion: reduce) {
   /* Still pictures that keep the two states apart: a broken ring, and a halo. */
   svg.terminal-dot-busy,
