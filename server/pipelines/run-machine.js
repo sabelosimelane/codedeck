@@ -22,10 +22,10 @@ export function progressForAgent(progress, oldAgent, newAgent) {
   return { ...updated, sessionId: null, priorSessionIds: [...progress.priorSessionIds, progress.sessionId] };
 }
 
-function applyQueuedAgent(run, index) {
+function applyQueuedAgent(run, index, newRound = false) {
   const step = run.definition?.steps[index];
-  if (!step?.nextAgent) return false;
-  const { nextAgent, ...previous } = step;
+  if (!step?.nextAgent || (step.nextAgentRound && !newRound)) return false;
+  const { nextAgent, nextAgentRound, ...previous } = step;
   const steps = [...run.definition.steps];
   steps[index] = { ...previous, agent: nextAgent };
   run.definition = { ...run.definition, steps };
@@ -281,7 +281,7 @@ function applyLoopBack(run, event) {
     looped.iteration = 0;
     looped.finishedAt = null;
   }
-  for (let index = toStepIndex; index <= run.currentStepIndex; index += 1) applyQueuedAgent(run, index);
+  for (let index = toStepIndex; index <= run.currentStepIndex; index += 1) applyQueuedAgent(run, index, true);
   run.currentStepIndex = toStepIndex;
   return run;
 }
@@ -484,7 +484,7 @@ function applyContinue(run, event) {
       looped.iteration = 0;
       looped.finishedAt = null;
     }
-    for (let index = toStepIndex; index <= run.currentStepIndex; index += 1) applyQueuedAgent(run, index);
+    for (let index = toStepIndex; index <= run.currentStepIndex; index += 1) applyQueuedAgent(run, index, true);
     run.currentStepIndex = toStepIndex;
     run.status = 'running';
     return run;
@@ -657,7 +657,7 @@ export function applyEvent(state, event) {
   // A request belongs to the wait it was made in.
   if (next.status !== 'needs_input') next.inputRequest = null;
   if (next.status === 'complete' && next.definition?.steps.some(step => step.nextAgent)) {
-    next.definition = { ...next.definition, steps: next.definition.steps.map(({ nextAgent, ...step }) => step) };
+    next.definition = { ...next.definition, steps: next.definition.steps.map(({ nextAgent, nextAgentRound, ...step }) => step) };
   }
   return next;
 }

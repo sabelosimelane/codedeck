@@ -53,7 +53,7 @@ export default function ChangeRunAgent({ run, step, timing, onSave, onClose }) {
         {stale && timing !== null && run.updatedAt !== snapshot.updatedAt && <Button onClick={review}>Review latest assignments</Button>}
         <Button variant="primary" disabled={busy || stale || !draft || unchanged || !agents?.length} onClick={save}>Save</Button></>}>
       <p>Current agent · {current.agentName}</p>
-      {current.nextAgentName && <p>{snapshot.timing === 'round' ? 'Next round' : 'Next pass'} · {current.nextAgentName}</p>}
+      {current.nextAgentName && <p>{current.nextAgentRound || snapshot.timing === 'round' ? 'Next round' : 'Next pass'} · {current.nextAgentName}</p>}
       {error && <Note tone="danger" role="alert">{error}</Note>}
       {!agents && !error && <span role="status">Loading agents…</span>}
       {agents?.length === 0 && <Note>Add a saved agent in Settings → Agents.</Note>}

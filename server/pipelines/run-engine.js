@@ -1258,16 +1258,18 @@ export function createRunEngine({
       return false;
     }
 
-    const replacement = depleted.nextAgent ?? fallback;
+    const replacement = depleted.nextAgentRound ? fallback : depleted.nextAgent ?? fallback;
     const next = applyEvent(run, { type: 'quota_takeover', pass, at: now() });
     const steps = run.definition.steps.map((step, i) => {
       if (i === index) {
         const { nextAgent, ...definition } = step;
         next.steps[i] = progressForAgent(next.steps[i], step.agent, replacement);
-        return { ...definition, agent: replacement };
+        return { ...(step.nextAgentRound ? step : definition), agent: replacement };
       }
       const timing = liveAgentChangeTiming(run.status, run.definition.steps, run.steps, index, i);
-      if (timing === null || step.nextAgent || step.agent.assignment?.source !== 'team' || step.agent.id !== depleted.agent.id) return step;
+      if (timing === null || step.agent.assignment?.source !== 'team' || step.agent.id !== depleted.agent.id) return step;
+      // A next-round choice leaves the rest of this round on the depleted team.
+      if (step.nextAgent && !(step.nextAgentRound && timing === 'dispatch')) return step;
       const successor = eligibleFallback(run, step);
       if (!successor) {
         next.steps[i].quotaBlocked = reason;
@@ -2258,7 +2260,8 @@ export function createRunEngine({
     const run = runStore.get(runId);
     if (handle.stopped || handle.stopRequested || handle.agentRestart || !run
       || !['running', 'needs_input'].includes(run.status) || run.currentStepIndex !== stepIndex
-      || run.steps[stepIndex].attempt !== attempt || !run.definition.steps[stepIndex].nextAgent) return false;
+      || run.steps[stepIndex].attempt !== attempt || !run.definition.steps[stepIndex].nextAgent
+      || run.definition.steps[stepIndex].nextAgentRound) return false;
     if (run.steps[stepIndex].iteration !== pass) throw new Error('The completed pass changed before agent reassignment.');
     if (run.status === 'needs_input') persistTransition(runId, { type: 'input_received', at: now() });
     persistTransition(runId, { type: 'agent_switched', at: now() });

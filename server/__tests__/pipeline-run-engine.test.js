@@ -1925,6 +1925,25 @@ describe('createRunEngine Phase 3 (Spec §8.3, §8.5–§8.8)', () => {
     await done;
   });
 
+  it('uses this round’s quota backups without consuming the next team', async () => {
+    const ctx = quotaFixture();
+    const done = ctx.engine.start(ctx.run.id);
+    await advanceReadiness();
+    const { definition } = ctx.runStore.get(ctx.run.id);
+    for (const step of definition.steps.slice(0, 2)) {
+      step.nextAgent = ctx.override;
+      step.nextAgentRound = true;
+    }
+    ctx.runStore.update(ctx.run.id, { definition });
+    ctx.refuse();
+    await vi.advanceTimersByTimeAsync(13000);
+    const { steps } = ctx.runStore.get(ctx.run.id).definition;
+    await ctx.engine.stop(ctx.run.id);
+    await done;
+    expect(steps[0]).toMatchObject({ agent: ctx.developer, nextAgent: ctx.override, nextAgentRound: true });
+    expect(steps[1]).toMatchObject({ agent: ctx.reviewer, nextAgent: ctx.override, nextAgentRound: true });
+  });
+
   it('gives a queued owner override precedence at the eligible quota restart boundary', async () => {
     const ctx = quotaFixture();
     const done = ctx.engine.start(ctx.run.id);
