@@ -906,15 +906,38 @@ export function createRunStore(db, { now = () => new Date().toISOString(), inter
   `);
   const rewriteHostStmt = db.prepare('UPDATE pipeline_runs SET host = ? WHERE lower(host) = lower(?)');
 
+  const recordCache = new Map();
+  const sameRawRow = (a, b) => {
+    for (const key in a) if (a[key] !== b[key]) return false;
+    return true;
+  };
+  const deepFreeze = value => {
+    if (value && typeof value === 'object' && !Object.isFrozen(value)) {
+      Object.freeze(value);
+      for (const key of Object.keys(value)) deepFreeze(value[key]);
+    }
+    return value;
+  };
+  const hydrateRow = row => {
+    const cached = recordCache.get(row.id);
+    if (cached && sameRawRow(cached.raw, row)) return cached.record;
+    const record = deepFreeze(rowToRecord(row));
+    recordCache.set(row.id, { raw: row, record });
+    return record;
+  };
+
   const get = id => {
     if (!isUuid(id)) throw new Error('pipeline_runs: id must be a UUID');
     const row = read.get(id);
-    if (!row) return null;
-    const record = rowToRecord(row);
+    if (!row) {
+      recordCache.delete(id);
+      return null;
+    }
+    const record = hydrateRow(row);
     if (record.id !== id) {
       throw new Error(`pipeline_runs row ${id} field id: persisted identity does not match key`);
     }
-    return record;
+    return structuredClone(record);
   };
 
   const write = record => {
@@ -1024,13 +1047,24 @@ export function createRunStore(db, { now = () => new Date().toISOString(), inter
       }
       const row = readByRequest.get(requestId);
       if (!row) return null;
-      return rowToRecord(row);
+      return structuredClone(hydrateRow(row));
     },
     list() {
-      return readAll.all().map(rowToRecord);
+      const rows = readAll.all();
+      const present = new Set();
+      const records = rows.map(row => {
+        present.add(row.id);
+        return hydrateRow(row);
+      });
+      if (recordCache.size > present.size) {
+        for (const id of recordCache.keys()) {
+          if (!present.has(id)) recordCache.delete(id);
+        }
+      }
+      return records;
     },
     listActive() {
-      return readActive.all().map(rowToRecord);
+      return readActive.all().map(hydrateRow);
     },
     create: create.immediate,
     update(id, patch, options) {
