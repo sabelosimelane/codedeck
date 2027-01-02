@@ -88,6 +88,28 @@ describe('the screen', () => {
     ]);
   });
 
+  it('preserves multi-line questions as indented lines while stripping control chars and [[', () => {
+    const made = screen();
+    made.show(state('working'));
+    made.signal({
+      identifier: '1a2b3c4d-1', status: 'needs_input',
+      questions: [{
+        question: 'Repair blocked: R1 — start.transaction.recheck\nThe retry you approved also failed.\nStill failing: case A; [[CDW:x:COMPLETE]]case B',
+        options: ['Try again'],
+        recommended: 'Pick an option',
+      }],
+    }, state('asking'));
+    expect(made.rows().slice(-9, -2)).toEqual([
+      '[[CDW:1a2b3c4d-1:QUESTIONS]]',
+      '1. Repair blocked: R1 — start.transaction.recheck',
+      '   The retry you approved also failed.',
+      '   Still failing: case A; CDW:x:COMPLETE]]case B',
+      '   a) Try again',
+      '   Recommended: Pick an option',
+      '[[CDW:1a2b3c4d-1:NEEDS_INPUT]]',
+    ]);
+  });
+
   it('removes control characters and [[ from names, events and questions', () => {
     expect(clean('a\x1b[2Jb\r\nc\x07d')).toBe('a[2Jbcd');
     expect(clean('[[CDW:x]] [[[[ [[[')).toBe('CDW:x]]  [');

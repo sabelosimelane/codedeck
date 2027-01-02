@@ -5,7 +5,7 @@
 .task-holds ul.task-holds-list { list-style: none; padding-left: 0; display: flex; flex-direction: column; gap: 10px; }
 .task-hold { display: flex; flex-direction: column; gap: 4px; }
 .task-hold-scope, .task-hold-options { display: flex; flex-wrap: wrap; gap: 4px 16px; }
-.task-hold-question { font-weight: 600; }
+.task-hold-question { font-weight: 600; white-space: pre-line; }
 .task-hold-form { display: flex; flex-direction: column; align-items: flex-start; gap: 6px; }
 .task-hold-form textarea { width: 100%; box-sizing: border-box; }
 .task-holds summary { cursor: pointer; color: var(--text-secondary); }

@@ -531,11 +531,28 @@ describe('a held rule', () => {
     expect(question).toMatchObject({ rule: 'R1', reason: 'specialist_failed', generation: 1, pieces: [ids.a], dependants: [ids.b], free: [ids.c] });
     expect([ids.a, ids.b, ids.c].map(id => stage.piece(id).held)).toEqual(['R1', 'R1', null]);
     const questions = stage.state().questions;
-    expect(questions).toMatchObject([{ id: question.question, asked_by: 'service', generation: 1 }]);
-    expect(questions[0].question).toMatch(/^Repair blocked: R1/);
-    expect(questions[0].question).toContain('empty basket');
+    expect(questions).toMatchObject([{
+      id: question.question,
+      asked_by: 'service',
+      generation: 1,
+      options: [
+        'Try again with my instructions (describe what to change)',
+        'Narrow the requirement and try again (describe what to relax)',
+        'Revert to the previous behaviour',
+      ],
+      recommended: 'Pick an option or explain what to change (your reply allows one more repair attempt).',
+    }]);
+    expect(questions[0].question).toBe([
+      'Repair blocked: R1 — totals.sum',
+      'Three automatic attempts (initial fix, redesign, and a fresh specialist) all failed.',
+      'Risk: totals.sum may be wrong',
+      'Still failing: empty basket',
+      `Blocked downstream: ${ids.b}`,
+      '- Attempt 1 (repair, m1, 0s active, 0s elapsed): no specific approach recorded: unable',
+      '- Attempt 2 (redesign, m1, 0s active, 0s elapsed): Round only once, at the end: unable',
+      '- Attempt 3 (specialist, m2, 0s active, 0s elapsed): no specific approach recorded: unable',
+    ].join('\n'));
     expect(stage.events('repair_hold')[0]).toMatchObject({ attempts: 3, remaining: ['empty basket'] });
-    expect(questions[0].question).toContain('Attempt 2 (redesign, m1, 0s active, 0s elapsed): Round only once, at the end: unable');
     for (const id of ['m1', 'm2', 'm3']) expect(() => stage.board.claim(run.as(id), { id: ids.a })).toThrow(/blocked until the owner/);
     expect(stage.board.reserveSpecialist(run.runId)).toBeNull();
     stage.build('m1', ids.c);

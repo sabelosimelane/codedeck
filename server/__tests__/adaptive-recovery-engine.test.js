@@ -56,7 +56,7 @@ afterEach(async () => {
   vi.useRealTimers();
 });
 
-function setup({ recoveryHolds, onNoteRead, db = new Database(':memory:'), resolveHostTools, reviewProtocol, prevNotes = true, fingerprintSources, listRunPlaces, readProgress, readProgressCount, now } = {}) {
+function setup({ recoveryHolds, attachBackground, readExecutionState, readScreen, dialogPollMs, onNoteRead, db = new Database(':memory:'), resolveHostTools, reviewProtocol, prevNotes = true, fingerprintSources, listRunPlaces, readProgress, readProgressCount, now } = {}) {
   if (!databases.includes(db)) databases.push(db);
   const runStore = createRunStore(db,{interruptOnStart:false, ...(now && {now})});
   const noteStore = createNoteStore(db);
@@ -89,11 +89,11 @@ function setup({ recoveryHolds, onNoteRead, db = new Database(':memory:'), resol
     runStore,
     createWorktree: vi.fn(async () => ({ baseCommit: 'a'.repeat(40) })),
     startSession, recoveryHolds, ...(now && {now}),
-    attachBackground: vi.fn(() => ({ write, release() {} })),
+    attachBackground: attachBackground ?? vi.fn(() => ({ write, release() {} })),
     createWorkflow: (...args) => Object.assign(createWorkflow(...args), { readTimeoutsFrom() {} }),
     classifyReadiness: () => 'ready',
-    readExecutionState: async () => ({ executionReason: 'agent_prompt_idle', foregroundCommand: 'node', lines: ['› '], profile: { promptVisible: () => true, skillPrefix: '/' }, isAlive: true, entryExists: true }),
-    readScreen: async () => ['[[CDW:abc:QUESTIONS]]', '1. Allow a fresh repair?', 'Recommended: Proceed.', '[[CDW:abc:NEEDS_INPUT]]'],
+    readExecutionState: readExecutionState ?? (async () => ({ executionReason: 'agent_prompt_idle', foregroundCommand: 'node', lines: ['› '], profile: { promptVisible: () => true, skillPrefix: '/' }, isAlive: true, entryExists: true })),
+    readScreen: readScreen ?? (async () => ['[[CDW:abc:QUESTIONS]]', '1. Allow a fresh repair?', 'Recommended: Proceed.', '[[CDW:abc:NEEDS_INPUT]]']),
     readProgressCount: readProgressCount ?? (async () => null),
     decisionStore: createDecisionStore(db),
     answerStore: createAnswerStore(db),
@@ -121,6 +121,7 @@ function setup({ recoveryHolds, onNoteRead, db = new Database(':memory:'), resol
     readTimeouts: () => TIMEOUTS,
     readinessPollMs: 5,
     launchEnterDelayMs: 1,
+    ...(dialogPollMs === undefined ? {} : { dialogPollMs }),
     ...(reviewProtocol ? { reviewProtocol } : {}),
     ...(fingerprintSources ? { fingerprintSources } : {}),
     ...(readProgress ? { readProgress } : {}),
@@ -514,8 +515,8 @@ describe('adaptive recovery in the run engine', () => {
       generation,
       state: 'open',
       reason: generation === 1 ? 'specialist_failed' : 'owner_attempt_failed',
-      question: 'Repair blocked: R2, rules.inline.edit.keeps.opened.version.',
-      options: ['Try once more, the way I describe'],
+      question: 'Repair blocked: R2 — rules.inline.edit.keeps.opened.version',
+      options: ['Try again with my instructions (describe what to change)'],
     }]);
     const ctx = setup({ recoveryHolds });
     const run = makeRun(ctx.runStore, { agentsDecide: true });
@@ -549,8 +550,8 @@ describe('adaptive recovery in the run engine', () => {
       key: 'rules.inline.edit.keeps.opened.version',
       generation: 1,
       state: 'open',
-      question: 'Repair blocked: R2, rules.inline.edit.keeps.opened.version.',
-      options: ['Try once more, the way I describe'],
+      question: 'Repair blocked: R2 — rules.inline.edit.keeps.opened.version',
+      options: ['Try again with my instructions (describe what to change)'],
     }]);
     const ctx = setup({ recoveryHolds });
     const run = makeRun(ctx.runStore, { agentsDecide: true });
@@ -567,6 +568,161 @@ describe('adaptive recovery in the run engine', () => {
     await vi.waitFor(() => expect(ctx.runStore.get(run.id).status).toBe('stopped'));
     expect(ctx.runStore.get(run.id).stopReason).toBe('no_progress');
     expect(ctx.write).not.toHaveBeenCalled();
+  });
+
+  it('stops the terminal workflow when autonomous repair hold retries are exhausted so Resume succeeds', async () => {
+    const recoveryHolds = vi.fn(async () => [{
+      boardId: 'board-1',
+      questionId: 'board-1:Q5',
+      ruleId: 'R1',
+      key: 'start.transaction.recheck',
+      generation: MAX_AUTONOMOUS_HOLD_RETRIES + 1,
+      state: 'open',
+      reason: 'owner_attempt_failed',
+      question: 'Repair blocked: R1 — start.transaction.recheck',
+      options: ['Try again with my instructions (describe what to change)'],
+    }]);
+    let observer = null;
+    let status = 'idle';
+    let startCalls = 0;
+    const sharedWorkflow = {
+      start() {
+        if (['running', 'resetting', 'needs_input'].includes(status)) {
+          throw new Error('A workflow is already running in this terminal.');
+        }
+        startCalls += 1;
+        status = 'running';
+      },
+      signalIdentifier: () => 'abc',
+      answerText: text => text,
+      input() {},
+      setAudit() {},
+      readTimeoutsFrom() {},
+      stop() {
+        status = 'stopped';
+        observer?.({ status: 'stopped', iteration: 1, limitReached: false });
+      },
+      snapshot: () => ({ status, active: ['running', 'resetting', 'needs_input'].includes(status), error: null, requestId: 'r1', iteration: 1, limitReached: false }),
+      exportState: () => null,
+    };
+    const ctx = setup({
+      recoveryHolds,
+      attachBackground: vi.fn(() => ({
+        workflow: sharedWorkflow,
+        observe(fn) { observer = fn; },
+        write: vi.fn(),
+        release() { observer = null; },
+      })),
+    });
+    const run = makeRun(ctx.runStore, { agentsDecide: true });
+    ctx.engine.start(run.id);
+    await vi.waitFor(() => expect(startCalls).toBe(1));
+
+    status = 'needs_input';
+    observer({ status: 'needs_input', iteration: 1, limitReached: false });
+    await vi.waitFor(() => expect(ctx.runStore.get(run.id).status).toBe('stopped'));
+    expect(status).toBe('stopped');
+
+    await ctx.engine.resume(run.id);
+    await vi.waitFor(() => expect(startCalls).toBe(2));
+    expect(ctx.runStore.get(run.id).status).toBe('running');
+    expect(ctx.runStore.get(run.id).error).toBeNull();
+    ctx.engine.stop(run.id);
+  });
+
+  it.each([
+    ['fresh step transition error', false, 'notify'],
+    ['fresh step dialog watch error', false, 'dialog'],
+    ['reattached step transition error', true, 'notify'],
+    ['reattached step dialog watch error', true, 'dialog'],
+  ])('stops the active terminal workflow on %s so Resume succeeds', async (_label, reattached, fault) => {
+    let observer = null;
+    let status = 'idle';
+    let startCalls = 0;
+    let saved = null;
+    const sharedWorkflow = {
+      start(request) {
+        if (['running', 'resetting', 'needs_input'].includes(status)) {
+          throw new Error('A workflow is already running in this terminal.');
+        }
+        startCalls += 1;
+        status = 'running';
+        saved = { status: 'running', phase: 'waiting', pass: 1, identifier: 'abc', passIdentifiers: ['abc'], issuedIdentifiers: ['abc'], request };
+      },
+      reattach(state) {
+        if (['running', 'resetting', 'needs_input'].includes(status)) {
+          throw new Error('A workflow is already running in this terminal.');
+        }
+        status = state.status;
+      },
+      replayScreen: vi.fn(),
+      signalIdentifier: () => 'abc',
+      answerText: text => text,
+      input() {},
+      setAudit() {},
+      readTimeoutsFrom() {},
+      stop() {
+        status = 'stopped';
+        observer?.({ status: 'stopped', iteration: 1, limitReached: false });
+      },
+      snapshot: () => ({ status, active: ['running', 'resetting', 'needs_input'].includes(status), error: null, requestId: saved?.request.requestId ?? 'r1', iteration: 1, limitReached: false }),
+      exportState: () => saved,
+    };
+    const attachBackground = vi.fn(() => ({
+      workflow: sharedWorkflow,
+      observe(fn) { observer = fn; },
+      write: vi.fn(),
+      release() { observer = null; },
+    }));
+    let failDialog = false;
+    let failScreen = false;
+    const readExecutionState = async () => {
+      if (failDialog) {
+        failDialog = false;
+        throw new Error('dialog poll failed');
+      }
+      return { executionReason: 'agent_prompt_idle', foregroundCommand: 'node', lines: ['› '], profile: { promptVisible: () => true, skillPrefix: '/' }, isAlive: true, entryExists: true };
+    };
+    const readScreen = async () => {
+      if (failScreen) {
+        failScreen = false;
+        throw new Error('screen read failed');
+      }
+      return ['[[CDW:abc:QUESTIONS]]', '1. Allow a fresh repair?', 'Recommended: Proceed.', '[[CDW:abc:NEEDS_INPUT]]'];
+    };
+
+    const first = setup({ attachBackground, readExecutionState, readScreen, dialogPollMs: 5 });
+    const run = makeRun(first.runStore, { agentsDecide: false });
+    first.engine.start(run.id);
+    await vi.waitFor(() => expect(startCalls).toBe(1));
+
+    let activeEngine = first.engine;
+    let activeStore = first.runStore;
+    if (reattached) {
+      status = 'idle';
+      observer = null;
+      const second = setup({ db: first.db, attachBackground, readExecutionState, readScreen, dialogPollMs: 5 });
+      const reconciled = await second.engine.reconcileOnStartup();
+      expect(reconciled.reattached).toEqual([run.id]);
+      activeEngine = second.engine;
+      activeStore = second.runStore;
+    }
+
+    if (fault === 'dialog') failDialog = true;
+    if (fault === 'notify') {
+      failScreen = true;
+      status = 'needs_input';
+      observer({ status: 'needs_input', iteration: 1, limitReached: false });
+    }
+
+    await vi.waitFor(() => expect(activeStore.get(run.id).status).toBe('error'));
+    expect(status).toBe('stopped');
+
+    await activeEngine.resume(run.id);
+    await vi.waitFor(() => expect(startCalls).toBe(2));
+    expect(activeStore.get(run.id).status).toBe('running');
+    expect(activeStore.get(run.id).error).toBeNull();
+    activeEngine.stop(run.id);
   });
 
   it.each([

@@ -224,7 +224,7 @@ it('asks, keeps the question and applies the answer once over the real ledger', 
   const result = await advance(real);
   expect(result.status).toBe('needs_input');
   expect(result.questions).toHaveLength(1);
-  expect(result.questions[0].question).toMatch(/^Repair blocked: R1, session\.fresh/);
+  expect(result.questions[0].question).toMatch(/^Repair blocked: R1 — session\.fresh/);
   expect(works().map(piece => piece.status)).toEqual(['merged']);
   real.post({ type: 'answer', text: 'Proceed with your recommendations.' });
   expect((await advance(real)).questions).toEqual(result.questions);

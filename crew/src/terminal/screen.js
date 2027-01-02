@@ -20,13 +20,19 @@ export function clean(text) {
   return result;
 }
 
+function questionLines(index, text) {
+  const parts = String(text).split(/\r?\n/).map(clean).filter(Boolean);
+  if (parts.length === 0) return [`${index + 1}. `];
+  return [`${index + 1}. ${parts[0]}`, ...parts.slice(1).map(line => `   ${line}`)];
+}
+
 function signalLines({ identifier, status, questions }) {
   const marker = name => `[[CDW:${identifier}:${name}]]`;
   if (status !== 'needs_input') return [marker(status.toUpperCase())];
   return [
     marker('QUESTIONS'),
     ...questions.flatMap((item, index) => [
-      `${index + 1}. ${clean(item.question)}`,
+      ...questionLines(index, item.question),
       ...(item.options ?? []).map((option, at) => `   ${'abcdef'[at]}) ${clean(option)}`),
       ...(item.recommended === null ? [] : [`   Recommended: ${clean(item.recommended)}`]),
     ]),
