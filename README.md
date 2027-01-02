@@ -303,7 +303,7 @@ In **Run workflow**, choose a workflow with a Progress file that contains `{inpu
 
 CodeDeck checks the selected project's repositories on the selected host. An absolute path identifies one checkout. For a relative path with multiple matches, choose the location you want. A single matching worktree or open task is selected automatically. A file in Main can start a new task, and you can explicitly choose **Main** to work there directly.
 
-Under **Where to work → Worktree**, search by branch, folder, task name or matched file. The picker shows the folder ID, branch, change count and a copyable path. Use **Change location** to review other options. For a detached worktree, choose **Create branch**, review or edit the suggested name and choose **Confirm branch creation**. Git creates a local branch at the current commit and keeps staged, unstaged and untracked files in place. The branch remains even if you cancel the dialog.
+Under **Where to work → Worktree**, search by branch, folder, task name or matched file. The picker includes worktrees already linked to **Open tasks**. Choosing one selects that task and its repository. For unclaimed worktrees, the picker shows the folder ID, branch, change count and a copyable path. Use **Change location** to review other options. For a detached worktree, choose **Create branch**, review or edit the suggested name and choose **Confirm branch creation**. Git creates a local branch at the current commit and keeps staged, unstaged and untracked files in place. The branch remains even if you cancel the dialog.
 
 Choose **Start** to make the selected worktree a task and run there without Setup. You can enter a title or leave it to CodeDeck. If starting fails after the task is made, the dialog switches to the open task for a retry.
 
@@ -418,7 +418,7 @@ workflow attempt. Standalone Crew sessions, Codex and OpenCode are unaffected.
 Select a local Git repository project and click **Run workflow** beside **New task**,
 in the strip of Main and the project's tasks above the terminal tabs. Preflight blocks
 ineligible projects. **Where to work** offers **New task**, **Open task**,
-**Worktree** when linked worktrees are available, and **Main**. The dialog opens on the task you are looking at when a run can
+**Worktree** to search both open tasks and unclaimed worktrees, and **Main**. The dialog opens on the task you are looking at when a run can
 start in it, and on a new task otherwise. Type a title for the new
 task, or leave it empty: the task is then called after the run's input, and as soon as
 a step of the run writes its note CodeDeck asks the CLI chosen under **Settings →
