@@ -666,7 +666,7 @@ const sessionStateService = createSessionStateService({
   // The run store is created further down, before the server listens; a read before then is a wiring bug.
   isLiveRunStep: id => {
     if (!pipelineRunStoreForMobile) throw new Error('session state: pipeline run store is not ready');
-    return isLiveRunStepSession(pipelineRunStoreForMobile.list(), id);
+    return isLiveRunStepSession(pipelineRunStoreForMobile.listActive(), id);
   },
 });
 app.use(createSessionAttentionRouter({ service: sessionStateService }));
@@ -803,7 +803,7 @@ app.use(createTerminalWorktreesRouter({ service: createTerminalWorktreeService({
 const taskStore = createTaskStore(db, { findProject: name => loadProjects().find(project => project.name === name) ?? null });
 const taskService = createTaskService({
   // Read when asked: the run store is created below. A run that is starting or running may be writing in the task.
-  isRunWorking: taskId => pipelineRunStore.list().some(run => run.taskId === taskId && (run.status === 'pending' || run.status === 'running')),
+  isRunWorking: taskId => pipelineRunStore.listActive().some(run => run.taskId === taskId && (run.status === 'pending' || run.status === 'running')),
   listRuns: () => pipelineRunStore.list(),
   reservedWorktreePaths: () => new Set(pipelineRequestStore.listUnpublished()
     .filter(record => record.placement !== null)
@@ -823,7 +823,7 @@ const taskLanding = createTaskLanding({
   resolveHostTools,
   pathExists: worktreePathExists,
   // Read when asked: the run store is created below, after the routes are mounted.
-  hasActiveRun: taskId => pipelineRunStore.list().some(run => run.taskId === taskId && RUN_STILL_WORKING.has(run.status)),
+  hasActiveRun: taskId => pipelineRunStore.listActive().some(run => run.taskId === taskId && RUN_STILL_WORKING.has(run.status)),
   listRunAttachmentsForWorktree: worktreePath => pipelineRunStore.list()
     .filter(run => run.worktreePath === worktreePath)
     .map(run => ({ notesDir: run.definition?.notesDir ?? null, attachments: run.attachments ?? [] })),

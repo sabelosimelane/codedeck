@@ -860,6 +860,9 @@ export function createRunStore(db, { now = () => new Date().toISOString(), inter
   const read = db.prepare('SELECT * FROM pipeline_runs WHERE id = ?');
   const readByRequest = db.prepare('SELECT * FROM pipeline_runs WHERE request_id = ?');
   const readAll = db.prepare('SELECT * FROM pipeline_runs ORDER BY created_at DESC, id DESC');
+  const readActive = db.prepare(
+    "SELECT * FROM pipeline_runs WHERE status IN ('pending', 'running', 'needs_input', 'awaiting_approval', 'limit_paused') ORDER BY created_at DESC, id DESC"
+  );
   const insert = db.prepare(`
     INSERT INTO pipeline_runs (
       id, request_id, workflow_id, purpose, project, input, status, stop_reason, current_step_index,
@@ -999,6 +1002,9 @@ export function createRunStore(db, { now = () => new Date().toISOString(), inter
     },
     list() {
       return readAll.all().map(rowToRecord);
+    },
+    listActive() {
+      return readActive.all().map(rowToRecord);
     },
     create: create.immediate,
     update(id, patch, options) {

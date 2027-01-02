@@ -1251,3 +1251,38 @@ it.each(['write', 'hydrate'])('rejects an unrepresentable pass counter on %s', m
   if (mode === 'hydrate') db.prepare('UPDATE pipeline_runs SET steps = ? WHERE id = ?').run(JSON.stringify(steps), run.id);
   expect(() => mode === 'write' ? store.update(run.id, { steps }) : store.get(run.id)).toThrow(/iteration/);
 });
+
+describe('listActive', () => {
+  it('returns only active runs and skips hydrating ended runs', () => {
+    const { db, store } = setup();
+    const finishedAt = '2026-04-01T00:05:00.000Z';
+    const activePatches = [
+      { status: 'pending' },
+      { status: 'running' },
+      { status: 'needs_input' },
+      { status: 'awaiting_approval' },
+      { status: 'limit_paused' },
+    ];
+    const endedPatches = [
+      { status: 'complete', finishedAt },
+      { status: 'stopped', stopReason: 'user', finishedAt },
+      { status: 'error', error: 'boom', finishedAt },
+      { status: 'interrupted' },
+    ];
+    const activeStatuses = activePatches.map(p => p.status);
+    const activeIds = activePatches.map(patch => {
+      const r = store.create(validRun({ requestId: `req-${patch.status}` }));
+      return patch.status === 'pending' ? r.id : store.update(r.id, patch).id;
+    });
+    const endedIds = endedPatches.map(patch => {
+      const r = store.create(validRun({ requestId: `req-${patch.status}` }));
+      return store.update(r.id, patch).id;
+    });
+    // Corrupt an ended row's definition JSON to prove listActive() never hydrates ended rows.
+    db.prepare('UPDATE pipeline_runs SET definition = ? WHERE id = ?').run('not-json', endedIds[0]);
+
+    const active = store.listActive();
+    expect(active.map(r => r.id).sort()).toEqual([...activeIds].sort());
+    expect(active.every(r => activeStatuses.includes(r.status))).toBe(true);
+  });
+});
