@@ -72,6 +72,22 @@ describe('adaptive-recovery prompts', () => {
     expect(next(piece(null))).toBe(next(piece(undefined)));
   });
 
+  it('tells builders to widen piece paths with crew piece amend instead of asking an expansion question', () => {
+    const firstWithDecisions = firstPrompt({
+      adaptive: { intent: 'deliver' }, ownerDecisions: true, workflow: true, memberId: 'm3', worktree: '/w/m3', runWorktree: '/w/run', crewPath: '/w/crew', briefFile: '/w/brief.md', envNames: [],
+      phase: { source: null, heading: null, later: [] }, units: [{ id: 'T1', text: 'Refuse stale sessions' }], claimable: [], brief: 'Build it.', held: piece(chain('specialist')),
+      selfStaffed: { members: [{ name: 'builder', provider: 'claude', model: 'opus' }], active: 1, total: 1 },
+    });
+    const nextWithDecisions = nextPrompt({
+      adaptive: { intent: 'deliver' }, ownerDecisions: true, held: piece(chain('specialist')), claimable: [], messages: [], needsUpdate: false, pieces: '- P2 claimed', workflow: true,
+      selfStaffed: { members: [{ name: 'builder', provider: 'claude', model: 'opus' }], active: 1, total: 1 },
+    });
+    for (const told of [firstWithDecisions, nextWithDecisions]) {
+      expect(told).toContain('Use expansion only for work beyond the pinned units or brief');
+      expect(told).toContain('crew piece amend <id> --paths <a,b>');
+    }
+  });
+
   it('gives the reporter the diagnoses for its REDESIGN lines, and nothing otherwise', () => {
     const given = {
       workflow: true, adaptive: { intent: 'deliver' }, runId: '11111111-1111-4111-8111-111111111111', internalRepairs: 0, brief: 'Build it.', crewPath: '/w/crew',
