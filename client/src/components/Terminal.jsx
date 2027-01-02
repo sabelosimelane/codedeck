@@ -20,6 +20,7 @@ import { reportDesktopActivity } from '../utils/desktopActivity';
 import { isTerminalProtocolReply } from '../utils/terminalProtocolReplies';
 import { buildTerminalSnapshotReplay } from '../utils/terminalSnapshotRestore';
 import { XTERM_THEMES, THEME_CHANGE_EVENT, getResolvedTheme } from '../theme';
+import { attachTerminalRenderer } from '../utils/terminalRenderer';
 import {
   shouldSyncVisibleTerminal,
   shouldWriteTerminalViewport,
@@ -625,7 +626,7 @@ const Terminal = forwardRef(function Terminal({ sessionId, cwd, host = 'local', 
       macOptionClickForcesSelection: true,
       altClickMovesCursor: false,
       theme: XTERM_THEMES[getResolvedTheme()],
-      allowTransparency: true,
+      allowTransparency: false,
       // OSC 8 hyperlinks (agents label links, e.g. "MR !232"). xterm's default
       // handler interposes a confirm() dialog; open them like plain URLs.
       linkHandler: {
@@ -652,6 +653,7 @@ const Terminal = forwardRef(function Terminal({ sessionId, cwd, host = 'local', 
     const clipboardGuard = term.parser?.registerOscHandler(52, () => true);
 
     term.open(containerRef.current);
+    attachTerminalRenderer(term);
     fitRef.current = fitAddon;
     termRef.current = term;
 
