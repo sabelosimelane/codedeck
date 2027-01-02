@@ -1655,5 +1655,75 @@
         "skips ended runs after a clean read and resumes polling if the run updates"
       ]
     ]
+  },
+  {
+    "id": "project-worktree-standing",
+    "owner": "Project worktrees",
+    "rule": "A worktree counts as merged only when the branch Main is on holds all its commits and it has had commits of its own. What Git cannot say is unknown, and one unreadable worktree never hides the others.",
+    "risk": "standard",
+    "sources": [
+      "server/tasks/project-worktrees.js",
+      "server/routes/tasks.js"
+    ],
+    "proof": [
+      [
+        "server/__tests__/worktree-removal.test.js",
+        "is merged once every commit of it is in the branch Main is on"
+      ],
+      [
+        "server/__tests__/worktree-removal.test.js",
+        "is not merged when it has made no commit, with a branch or without one"
+      ],
+      [
+        "server/__tests__/worktree-removal.test.js",
+        "was last updated when its HEAD moved, or later when a changed file was written"
+      ],
+      [
+        "server/__tests__/worktree-removal.test.js",
+        "says nothing it does not know: a folder that is gone or unreadable, and a Main without a branch"
+      ]
+    ]
+  },
+  {
+    "id": "project-worktree-removal",
+    "owner": "Project worktrees",
+    "rule": "Only a listed worktree whose work is merged is removed, never by force, and its branch stays. Every reason not to is read again at removal: uncommitted work, a working run, an open program, a lock, other worktrees inside it. Ignored files that exist nowhere else go only when the owner says so, and a task's worktree goes by closing it in the task.",
+    "risk": "critical",
+    "sources": [
+      "server/tasks/worktree-removal.js",
+      "server/tasks/task-landing.js",
+      "server/routes/tasks.js",
+      "server/index.js"
+    ],
+    "proof": [
+      [
+        "server/__tests__/worktree-removal.test.js",
+        "removes the folder and keeps the branch"
+      ],
+      [
+        "server/__tests__/worktree-removal.test.js",
+        "refuses one that is not merged, and one that has made no commit"
+      ],
+      [
+        "server/__tests__/worktree-removal.test.js",
+        "refuses uncommitted or untracked work, also when asked to delete ignored files"
+      ],
+      [
+        "server/__tests__/worktree-removal.test.js",
+        "refuses while a run works in it or a program is open in it"
+      ],
+      [
+        "server/__tests__/worktree-removal.test.js",
+        "refuses when it cannot tell whether a program is open in it"
+      ],
+      [
+        "server/__tests__/worktree-removal.test.js",
+        "names ignored files that exist nowhere else, and deletes them only when told to"
+      ],
+      [
+        "server/__tests__/worktree-removal.test.js",
+        "removes only a listed linked worktree, once when asked twice at once"
+      ]
+    ]
   }
 ]

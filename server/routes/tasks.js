@@ -113,6 +113,11 @@ function projectWorktreeView(worktree) {
     missing: worktree.missing,
     locked: worktree.locked,
     main: worktree.main,
+    updatedAt: worktree.updatedAt,
+    base: worktree.base,
+    commitsAhead: worktree.commitsAhead,
+    merged: worktree.merged,
+    uncommitted: worktree.uncommitted,
     task: worktree.task === null ? null : { id: worktree.task.id, title: worktree.task.title },
   };
 }
@@ -151,7 +156,7 @@ function worktreeLandingView(view) {
   };
 }
 
-export function createTasksRouter({ service, taskStore, landing, changes } = {}) {
+export function createTasksRouter({ service, taskStore, landing, changes, worktreeRemoval = null } = {}) {
   for (const method of ['create', 'get', 'rename', 'openTerminal', 'addRepository']) {
     if (typeof service?.[method] !== 'function') throw new TypeError(`tasks router requires service.${method}`);
   }
@@ -159,6 +164,7 @@ export function createTasksRouter({ service, taskStore, landing, changes } = {})
   for (const method of ['status', 'commit', 'merge', 'pullRequest', 'close', 'worktrees', 'closeWorktree']) {
     if (typeof landing?.[method] !== 'function') throw new TypeError(`tasks router requires landing.${method}`);
   }
+  if (worktreeRemoval !== null && typeof worktreeRemoval.remove !== 'function') throw new TypeError('tasks router requires worktreeRemoval.remove');
   if (typeof changes?.list !== 'function') throw new TypeError('tasks router requires changes.list');
   const noBody = req => {
     if (req.body !== undefined && Object.keys(requireBody(req.body, [])).length) throw fieldError('body', 'This request takes no body');
@@ -245,16 +251,28 @@ export function createTasksRouter({ service, taskStore, landing, changes } = {})
     res.json({ data: page.data.map(projectWorktreeView), page: page.page });
   }));
 
-  // One worktree at a time: a size reads the whole folder, which can take seconds.
-  router.get(`${BASE}/project-worktrees/size`, route(async (req, res) => {
-    const { project, host, worktreePath, ...unknown } = req.query;
+  /** Names one listed worktree in a query: `project`, `worktreePath` and optionally `host`. */
+  const worktreeQuery = ({ project, host, worktreePath, ...unknown }) => {
     const errors = Object.keys(unknown).map(field => ({ field, message: 'Unknown query field' }));
     if (typeof project !== 'string' || !project) errors.push({ field: 'project', message: 'A project name is required' });
     if (host !== undefined && (typeof host !== 'string' || !host.trim())) errors.push({ field: 'host', message: 'Use a host name' });
     if (!isWorktreePath(worktreePath)) errors.push({ field: 'worktreePath', message: 'Use an absolute worktree path' });
     if (errors.length) throw new TaskError('One or more fields failed validation.', 400, errors);
-    const size = await service.measureWorktree({ project, worktreePath, ...(host === undefined ? {} : { host: host.trim() }) });
+    return { project, worktreePath, ...(host === undefined ? {} : { host: host.trim() }) };
+  };
+
+  // One worktree at a time: a size reads the whole folder, which can take seconds.
+  router.get(`${BASE}/project-worktrees/size`, route(async (req, res) => {
+    const size = await service.measureWorktree(worktreeQuery(req.query));
     res.json({ path: size.path, sizeBytes: size.sizeBytes, complete: size.complete });
+  }));
+
+  // Removes one merged worktree; every reason not to is looked at again now, whatever the list said.
+  if (worktreeRemoval !== null) router.delete(`${BASE}/project-worktrees`, route(async (req, res) => {
+    const { deleteIgnored, ...named } = req.query;
+    if (deleteIgnored !== undefined && !['true', 'false'].includes(deleteIgnored)) throw fieldError('deleteIgnored', 'Use true or false');
+    const result = await worktreeRemoval.remove({ ...worktreeQuery(named), deleteIgnored: deleteIgnored === 'true' });
+    res.json({ path: result.path, removed: result.removed, branchKept: result.branchKept, closedTask: result.closedTask });
   }));
 
   // What has been merged, newest first. Registered before `/:id`: a task id is a UUID, never this word.

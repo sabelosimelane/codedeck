@@ -1,8 +1,8 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { Copy } from 'lucide-react';
+import { Copy, Trash2 } from 'lucide-react';
 import { useToast } from '../ToastContext';
-import { Badge, Button, Dialog, Field, IconButton, Note, Select } from '../ui/index.jsx';
-import { formatDiskSize, getWorktreeSize, listProjectWorktrees } from '../../utils/tasksApi.js';
+import { Badge, Button, ConfirmDialog, Dialog, Field, IconButton, Note, Select } from '../ui/index.jsx';
+import { formatDiskSize, getWorktreeSize, listProjectWorktrees, removeProjectWorktree } from '../../utils/tasksApi.js';
 
 const FALLBACK = 'Something went wrong. Please try again.';
 const reasonOf = failure => (failure instanceof Error && failure.message ? failure.message : FALLBACK);
@@ -19,8 +19,23 @@ const styles = {
   size: { flexShrink: 0, fontSize: 13, fontVariantNumeric: 'tabular-nums', color: 'var(--text-primary)' },
   facts: { display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: '4px 10px', fontSize: 12, color: 'var(--text-secondary)' },
   path: { display: 'flex', alignItems: 'center', gap: 6, fontFamily: 'var(--font-mono)', fontSize: 11, color: 'var(--text-muted)', overflowWrap: 'anywhere', userSelect: 'text' },
+  merged: { color: 'var(--accent)' },
+  actions: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12 },
   failed: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, fontSize: 12, color: 'var(--danger)' },
 };
+
+const DATE = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' });
+const updatedText = ({ updatedAt }) => (updatedAt === null ? 'Last update unknown' : `Updated ${DATE.format(new Date(updatedAt))}`);
+
+function mergedText({ base, commitsAhead, merged }) {
+  if (merged === null) return 'Cannot tell if it is merged';
+  if (merged) return `Merged into ${base}`;
+  if (commitsAhead === 0) return 'No commits of its own';
+  return `${commitsAhead} ${commitsAhead === 1 ? 'commit' : 'commits'} not in ${base}`;
+}
+
+/** Whether Remove is offered. The backend looks again, also at what a list cannot show, such as an open terminal. */
+const removable = worktree => worktree.merged === true && worktree.uncommitted === 0 && !worktree.main && !worktree.locked && !worktree.missing;
 
 const sizeText = size => `${size.complete ? '' : 'about '}${formatDiskSize(size.sizeBytes)}`;
 
@@ -39,7 +54,7 @@ function summaryOf(worktrees, sizes) {
 /**
  * The linked worktrees of a project's repositories and the disk space each takes. They are listed
  * at once and measured a few at a time; when all are measured the largest comes first. Everything
- * is read from the backend when the dialog opens; nothing here changes anything.
+ * is read from the backend when the dialog opens. A merged worktree can be removed from here.
  */
 export default function WorktreesDialog({ project, onClose }) {
   if (typeof project?.name !== 'string' || !project.name.trim()) throw new Error('worktrees dialog: project must have a name');
@@ -54,6 +69,8 @@ export default function WorktreesDialog({ project, onClose }) {
   const [sizes, setSizes] = useState({});
   const [failure, setFailure] = useState(null);
   const [attempt, setAttempt] = useState(0);
+  // The worktree the owner is asked about, and why its ignored files need a second yes.
+  const [asked, setAsked] = useState(null);
   const reading = useRef(null);
   const name = project.name;
 
@@ -101,14 +118,52 @@ export default function WorktreesDialog({ project, onClose }) {
     }
   };
 
+  const remove = async () => {
+    const { worktree, ignored } = asked;
+    try {
+      const result = await removeProjectWorktree({ project: name, host, worktreePath: worktree.path, deleteIgnored: ignored !== null });
+      const closed = result.closedTask?.finished ? `Task ${result.closedTask.title} closed.` : null;
+      if (!result.removed) {
+        showToast({ type: 'success', message: `${closed ?? 'It was closed in its task.'} The folder of ${worktree.name} was kept.` });
+        setAttempt(current => current + 1);
+      } else {
+        showToast({ type: 'success', message: [`Worktree ${worktree.name} removed.`, closed, result.branchKept && `Its branch ${result.branchKept} was kept.`].filter(Boolean).join(' ') });
+        setWorktrees(current => current.filter(entry => entry.path !== worktree.path));
+        setSizes(({ [worktree.path]: _gone, ...rest }) => rest);
+      }
+      setAsked(null);
+    } catch (error) {
+      // Only the ignored files stand in the way: the owner may agree to lose them.
+      if (ignored === null && error.reasons?.length === 1 && error.reasons[0].code === 'ignored_files') { setAsked({ worktree, ignored: error.reasons[0].message }); return; }
+      showToast({ type: 'error', message: reasonOf(error) });
+      setAsked(null);
+    }
+  };
+
   const settled = worktrees !== null && !Object.values(sizes).some(size => size.state === 'measuring');
   const bytesOf = worktree => sizes[worktree.path]?.sizeBytes ?? -1;
   // Rows keep their place while sizes come in.
   const shown = settled ? [...worktrees].sort((a, b) => bytesOf(b) - bytesOf(a)) : worktrees;
 
+  // In place of the list, so that Escape closes only the question.
+  if (asked !== null) {
+    const { worktree, ignored } = asked;
+    return (
+      <ConfirmDialog key={ignored === null ? 'remove' : 'ignored'} title={`Remove ${worktree.name}?`} tone="danger" confirmLabel={ignored === null ? 'Remove worktree' : 'Delete files and remove'}
+        onConfirm={remove} onCancel={() => setAsked(null)}>
+        {ignored !== null ? <p>{ignored} They cannot be brought back.</p> : (
+          <>
+            <p>This deletes the folder {worktree.path}. Its work is merged into {worktree.base}{worktree.branch === null ? '.' : `, and its branch ${worktree.branch} is kept.`}</p>
+            {worktree.task !== null && <p>It also closes it in the task “{worktree.task.title}”, with the terminals opened there.</p>}
+          </>
+        )}
+      </ConfirmDialog>
+    );
+  }
+
   return (
     <Dialog title={`Worktrees of ${name}`} width={680} onClose={onClose}
-      subtitle="Every extra checkout Git keeps for this project, whoever made it, and the disk space it takes. The project's own checkout is not listed."
+      subtitle="Every extra checkout Git keeps for this project, whoever made it, and the disk space it takes. The project's own checkout is not listed. A merged one can be removed."
       footer={<Button variant="primary" onClick={onClose}>Done</Button>}>
       {severalHosts && (
         <Field label="Host">
@@ -146,9 +201,19 @@ export default function WorktreesDialog({ project, onClose }) {
                     <span>{worktree.branch ?? `No branch, at ${worktree.head.slice(0, 7)}`}</span>
                     {worktree.task !== null && <span>{`Task: ${worktree.task.title}`}</span>}
                   </div>
-                  <div style={styles.path}>
-                    <span>{worktree.path}</span>
-                    <IconButton title="Copy path" aria-label={`Copy path of ${worktree.name}`} onClick={() => copy(worktree.path)}><Copy size={12} aria-hidden /></IconButton>
+                  {!worktree.missing && (
+                    <div style={styles.facts}>
+                      <span>{updatedText(worktree)}</span>
+                      <span style={worktree.merged ? styles.merged : undefined}>{mergedText(worktree)}</span>
+                      {worktree.uncommitted > 0 && <span>{`${worktree.uncommitted} uncommitted ${worktree.uncommitted === 1 ? 'change' : 'changes'}`}</span>}
+                    </div>
+                  )}
+                  <div style={styles.actions}>
+                    <div style={styles.path}>
+                      <span>{worktree.path}</span>
+                      <IconButton title="Copy path" aria-label={`Copy path of ${worktree.name}`} onClick={() => copy(worktree.path)}><Copy size={12} aria-hidden /></IconButton>
+                    </div>
+                    {removable(worktree) && <Button size="small" aria-label={`Remove ${worktree.name}`} onClick={() => setAsked({ worktree, ignored: null })}><Trash2 size={12} aria-hidden /> Remove</Button>}
                   </div>
                   {size?.state === 'failed' && (
                     <div style={styles.failed}>

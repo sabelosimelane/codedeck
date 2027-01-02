@@ -198,3 +198,19 @@ Five scanned files changed without updating the snapshot, one of them new. This 
 What the linked cases do not show:
 
 - No permanent fault probe is registered for these rows.
+
+## Worktree standing and removal
+
+Removing a merged worktree from the Worktrees dialog added one source and two rules in [support](support.json).
+
+| Operations | Disposition |
+|---|---|
+| `standing`, `lastUpdate`, `neverMoved`, `branchOf` in `server/tasks/project-worktrees.js` | Read only: Git without optional locks, and the times of changed files. |
+| `remove`, `inspect`, `removeFree`, `openFolders` in `server/tasks/worktree-removal.js`; the DELETE route in `server/routes/tasks.js` | Deletes a folder after reading every reason not to again. |
+| `exclusive`, `ignoredAtRisk` in `server/tasks/task-landing.js` | Removal waits its turn among the landing actions and uses their check of ignored files. |
+
+What the linked cases do not show:
+
+- A program that starts in the folder between the check and the removal is not seen. Git then still refuses changed or untracked files.
+- Programs of another user cannot be seen.
+- No permanent fault probe is registered for these rows.

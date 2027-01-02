@@ -179,13 +179,19 @@ export function parseProjectWorktree(value, index = 0) {
   guard(typeof value.missing === 'boolean', 'missing');
   guard(typeof value.locked === 'boolean', 'locked');
   guard(typeof value.main === 'boolean', 'main');
+  guard(value.updatedAt === null || (text(value.updatedAt) && !Number.isNaN(Date.parse(value.updatedAt))), 'updatedAt');
+  guard(value.base === null || text(value.base), 'base');
+  guard(value.commitsAhead === null || count(value.commitsAhead), 'commitsAhead');
+  guard(value.merged === null || (typeof value.merged === 'boolean' && (!value.merged || value.commitsAhead === 0)), 'merged');
+  guard(value.uncommitted === null || count(value.uncommitted), 'uncommitted');
   guard(value.task === null || (typeof value.task === 'object' && !Array.isArray(value.task)), 'task');
   if (value.task !== null) {
     guard(typeof value.task.id === 'string' && UUID.test(value.task.id), 'task.id');
     guard(text(value.task.title), 'task.title');
   }
   return { path: value.path, name: value.name, repository: value.repository, own: value.own, branch: value.branch, head: value.head,
-    missing: value.missing, locked: value.locked, main: value.main, task: value.task === null ? null : { id: value.task.id, title: value.task.title } };
+    missing: value.missing, locked: value.locked, main: value.main, updatedAt: value.updatedAt, base: value.base, commitsAhead: value.commitsAhead,
+    merged: value.merged, uncommitted: value.uncommitted, task: value.task === null ? null : { id: value.task.id, title: value.task.title } };
 }
 
 /** Every linked worktree of a project's repositories, by path. Their sizes are asked for one by one. */
@@ -212,6 +218,26 @@ export async function getWorktreeSize({ project, host, worktreePath, signal } = 
   guard(Number.isSafeInteger(body.sizeBytes) && body.sizeBytes >= 0, 'sizeBytes');
   guard(typeof body.complete === 'boolean', 'complete');
   return { path: body.path, sizeBytes: body.sizeBytes, complete: body.complete };
+}
+
+/** Removes one merged worktree. The backend looks at every reason not to again and refuses with `reasons`. */
+export async function removeProjectWorktree({ project, host, worktreePath, deleteIgnored = false } = {}) {
+  if (!text(project)) throw new TypeError('project must be a nonempty string');
+  if (!absolute(worktreePath)) throw new TypeError('worktreePath must be an absolute path');
+  const hostQuery = text(host) ? `&host=${encodeURIComponent(host)}` : '';
+  const body = await request(`/project-worktrees?project=${encodeURIComponent(project)}${hostQuery}&worktreePath=${encodeURIComponent(worktreePath)}${deleteIgnored ? '&deleteIgnored=true' : ''}`, { method: 'DELETE' });
+  const guard = (valid, field) => { if (!valid) throw new Error(`Invalid worktree removal field ${field}`); };
+  guard(body?.path === worktreePath, 'path');
+  guard(typeof body.removed === 'boolean', 'removed');
+  guard(body.branchKept === null || text(body.branchKept), 'branchKept');
+  const task = body.closedTask;
+  guard(task === null || (typeof task === 'object' && !Array.isArray(task)), 'closedTask');
+  if (task !== null) {
+    guard(typeof task.id === 'string' && UUID.test(task.id), 'closedTask.id');
+    guard(text(task.title), 'closedTask.title');
+    guard(typeof task.finished === 'boolean', 'closedTask.finished');
+  }
+  return { path: body.path, removed: body.removed, branchKept: body.branchKept, closedTask: task === null ? null : { id: task.id, title: task.title, finished: task.finished } };
 }
 
 /** Disk space in the largest unit that fits, with one decimal below ten. */

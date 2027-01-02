@@ -61,7 +61,8 @@ describe('the worktrees of a project', () => {
     const listed = await service.listProjectWorktrees('Demo');
     expect(listed.map(entry => entry.path).sort()).toEqual([one, inner, two].sort());
     expect(listed.find(entry => entry.path === one)).toEqual({ path: one, name: 'backend-one', repository: 'backend', own: true,
-      branch: 'feature/one', head, missing: false, locked: false, main: false, task: null });
+      branch: 'feature/one', head, missing: false, locked: false, main: false, task: null,
+      updatedAt: expect.any(String), base: 'main', commitsAhead: 0, merged: false, uncommitted: 0 });
     expect(listed.find(entry => entry.path === inner)).toMatchObject({ branch: null, repository: 'backend' });
     expect(listed.find(entry => entry.path === two)).toMatchObject({ repository: 'mobile-app', own: false });
   });
@@ -182,7 +183,7 @@ describe('the size of a worktree', () => {
 describe('GET /api/tasks/project-worktrees', () => {
   const url = '/api/tasks/project-worktrees';
   const entry = n => ({ path: `/srv/worktrees/app-${n}`, name: `app-${n}`, repository: 'app', own: true, branch: `feature/fix-${n}`, head: 'a'.repeat(40),
-    missing: false, locked: false, main: false, task: n === 1 ? { id: 't', title: '<script>x</script>', secret: 'no' } : null, secret: 'no' });
+    missing: false, locked: false, main: false, updatedAt: '2026-05-01T10:00:00.000Z', base: 'main', commitsAhead: 0, merged: true, uncommitted: 0, task: n === 1 ? { id: 't', title: '<script>x</script>', secret: 'no' } : null, secret: 'no' });
   async function serve(overrides = {}) {
     vi.spyOn(console, 'warn').mockImplementation(() => {});
     vi.spyOn(console, 'error').mockImplementation(() => {});

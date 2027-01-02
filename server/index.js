@@ -155,6 +155,7 @@ import { createTaskNaming } from './tasks/task-naming.js';
 import { createTasksRouter } from './routes/tasks.js';
 import { adoptWorktrees } from './tasks/task-adoption.js';
 import { createTaskLanding } from './tasks/task-landing.js';
+import { createWorktreeRemoval } from './tasks/worktree-removal.js';
 import { createShutdown } from './shutdown.js';
 import { createTaskChanges } from './tasks/task-changes.js';
 import { createTaskTerminalCloser } from './tasks/task-terminals.js';
@@ -856,7 +857,12 @@ const taskChanges = createTaskChanges({
   listRuns: () => pipelineRunStore.list(),
   noteStore: { lastWritten: (runId, stepIndex) => pipelineNoteStore.lastWritten(runId, stepIndex) },
 });
-app.use(createTasksRouter({ service: taskService, taskStore, landing: taskLanding, changes: taskChanges }));
+const worktreeRemoval = createWorktreeRemoval({
+  service: taskService,
+  landing: taskLanding,
+  isRunWorking: worktreePath => pipelineRunStore.listActive().some(run => run.worktreePath === worktreePath && RUN_STILL_WORKING.has(run.status)),
+});
+app.use(createTasksRouter({ service: taskService, taskStore, landing: taskLanding, changes: taskChanges, worktreeRemoval }));
 
 const PIPELINE_QUESTION_SCREEN_LINES = 400;
 const pipelineRoleStore = createRoleStore(db);
