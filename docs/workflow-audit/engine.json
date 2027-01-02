@@ -2313,5 +2313,31 @@
         "rechecks a corrected control after transfer retries without reapplying the repair"
       ]
     ]
+  },
+  {
+    "id": "next-iteration-team",
+    "owner": "Run engine",
+    "rule": "A team chosen for the next iteration waits until the round at work is over. That round, its unstarted steps and its quota backups stay with the team it began with.",
+    "risk": "standard",
+    "sources": [
+      "server/pipelines/run-engine.js",
+      "server/pipelines/run-machine.js",
+      "server/routes/pipelines.js",
+      "shared/pipeline-definitions.mjs"
+    ],
+    "proof": [
+      [
+        "server/__tests__/pipeline-run-engine.test.js",
+        "uses this round’s quota backups without consuming the next team"
+      ],
+      [
+        "server/__tests__/pipelines-api.test.js",
+        "queues a team and overrides for the next iteration without restaffing this round"
+      ],
+      [
+        "server/__tests__/pipelines-api.test.js",
+        "keeps the running pass intact and staffs unstarted work on its next dispatch"
+      ]
+    ]
   }
 ]

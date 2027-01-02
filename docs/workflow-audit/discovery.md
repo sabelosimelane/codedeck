@@ -198,3 +198,7 @@ Five scanned files changed without updating the snapshot, one of them new. This 
 What the linked cases do not show:
 
 - No permanent fault probe is registered for these rows.
+
+## Team change on the next iteration
+
+Changing a run's team for its next iteration added `isLiveAssignmentStatus` in `shared/pipeline-definitions.mjs`, a pure reading of the run's status. The rule for the change is in [engine](engine.json). No permanent fault probe is registered for it.
