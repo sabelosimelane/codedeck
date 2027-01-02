@@ -130,7 +130,7 @@ export default function RunWorkflowDialog({ projectName, host = 'local', locatio
   const [branchError, setBranchError] = useState(null);
   const [preflight, setPreflight] = useState(null);
   const [worktrees, setWorktrees] = useState([]);
-  const [candidates, setCandidates] = useState([]);
+  const [listedCandidates, setCandidates] = useState([]);
   const [candidatePath, setCandidatePath] = useState(null);
   const [adoptedTask, setAdoptedTask] = useState(null);
   // The worktree the dialog was opened from, and what the lookup there found for a path workflow.
@@ -300,7 +300,13 @@ export default function RunWorkflowDialog({ projectName, host = 'local', locatio
     return () => { cancelled = true; };
   }, [projectName, selectedHost, repositories.length]);
 
-  const projectTasks = [...tasks.filter(task => task.project === projectName && (task.host ?? 'local') === selectedHost), ...(adoptedTask ? [adoptedTask] : [])];
+  const projectTasks = tasks.filter(task => task.project === projectName && (task.host ?? 'local') === selectedHost);
+  if (adoptedTask && !projectTasks.some(task => task.id === adoptedTask.id)) projectTasks.push(adoptedTask);
+  const taskLocations = projectTasks.flatMap(task => task.worktrees
+    .filter(part => OPEN_STATES.includes(part.state))
+    .map(part => ({ task, part })));
+  const claimedPaths = new Set(taskLocations.map(({ part }) => part.worktreePath));
+  const candidates = listedCandidates.filter(entry => !claimedPaths.has(entry.path));
   const home = worktrees.find(worktree => worktree.current) ?? null;
   const listable = (preflight?.reasons ?? []).every(reason => reason.code === SETUP_AGENT_MISSING);
   const { input, pathInput, matches, pending, error: inputError } = useWorkflowFile({
@@ -321,9 +327,7 @@ export default function RunWorkflowDialog({ projectName, host = 'local', locatio
   const suggestedPlace = automatic?.place === MAIN ? NEW_TASK : automatic?.place;
   const needsChoice = !manualLocation && multiple;
   const selectedPath = automatic?.place === EXISTING_WORKTREE ? automatic.path : needsChoice ? '' : candidatePath;
-  const candidate = selectedPath === null
-    ? candidates.length === 1 ? candidates[0] : null
-    : candidates.find(entry => entry.path === selectedPath) ?? null;
+  const candidate = candidates.find(entry => entry.path === selectedPath) ?? null;
   const editInput = value => {
     inputEdited.current = true;
     setInput(value);
@@ -334,7 +338,11 @@ export default function RunWorkflowDialog({ projectName, host = 'local', locatio
     setManualLocation(true);
     setPlace(next);
     setBranchError(null);
-    if (next === EXISTING_WORKTREE && multiple) setCandidatePath('');
+    if (next === EXISTING_WORKTREE) {
+      if (multiple) setCandidatePath('');
+      else if (candidate) setCandidatePath(candidate.path);
+      else if (candidates.length === 1 && !taskLocations.length) setCandidatePath(candidates[0].path);
+    }
   }
   function chooseLocation(item) {
     choosePlace(item.place);
@@ -370,14 +378,26 @@ export default function RunWorkflowDialog({ projectName, host = 'local', locatio
   }
   const several = projectRepositories.length > 1;
   const ownRepository = projectRepositories.find(entry => entry.own) ?? null;
-  // The worktrees this dialog knows are those of the project's own repository. A task that started in
-  // another repository is not among them: the backend says whether it can take a run.
-  const startsElsewhere = task => task.worktrees.find(worktree => worktree.first).own === false;
-  const worktreeOf = task => (task.id === adoptedTask?.id
-    ? { path: task.worktreePath, dirty: candidate?.uncommittedCount > 0, selectable: true, reason: null }
-    : startsElsewhere(task)
-    ? { path: task.worktreePath, dirty: false, selectable: true, reason: null }
-    : worktrees.find(worktree => worktree.path === task.worktreePath) ?? null);
+  // Only the project's own repository is inspected here. Other repositories are checked at start.
+  const busyTasks = new Map();
+  for (const tree of worktrees) {
+    if (tree.reason?.code !== 'in_use') continue;
+    const location = taskLocations.find(({ part }) => part.worktreePath === tree.path);
+    if (location) busyTasks.set(location.task.id, tree.reason);
+  }
+  function worktreeOf(task, repository) {
+    const part = task.worktrees.find(entry => OPEN_STATES.includes(entry.state)
+      && (repository === undefined || entry.repository === repository));
+    if (!part) return null;
+    const path = part.worktreePath;
+    const busyReason = busyTasks.get(task.id);
+    if (busyReason) return { path, selectable: false, reason: busyReason };
+    if (task.id === adoptedTask?.id && path === adoptedTask.worktreePath) {
+      return { path, dirty: adoptedTask.dirty, selectable: true, reason: null };
+    }
+    if (!part.own) return { path, selectable: true, reason: null };
+    return worktrees.find(entry => entry.path === path) ?? null;
+  }
   const takesRun = task => worktreeOf(task)?.selectable === true;
   // The task the owner is looking at is offered first only when a run can start in it.
   const viewedTask = projectTasks.find(task => task.id === defaultTaskId && takesRun(task)) ?? null;
@@ -474,7 +494,7 @@ export default function RunWorkflowDialog({ projectName, host = 'local', locatio
   const start = startOptions.find(option => option.name === (automatic?.repository ?? startChoice) && option.usable) ?? startDefault ?? null;
   // In Main a run works in the own checkout of the repository chosen; the project's own is what Main always was.
   const mainElsewhere = where === MAIN && start !== null && !start.own;
-  const chosenWorktree = where === OPEN_TASK ? worktreeOf(chosenTask)
+  const chosenWorktree = where === OPEN_TASK ? worktreeOf(chosenTask, start?.name)
     : where === EXISTING_WORKTREE ? candidate
       : where === MAIN ? (mainElsewhere ? { path: start.path, dirty: false, selectable: true, reason: null } : home) : null;
   const alsoIncluded = where === NEW_TASK && start ? projectRepositories.filter(entry => entry.name !== start.name && entry.usable && included.has(entry.name)).map(entry => entry.name) : [];
@@ -597,7 +617,7 @@ export default function RunWorkflowDialog({ projectName, host = 'local', locatio
           const made = await makeTaskFromWorktree({ project: projectName, worktreePath: candidate.path,
             ...(typedTitle ? { title: typedTitle } : {}),
             ...(explicitHost ? { host: explicitHost } : {}) });
-          setAdoptedTask(made);
+          setAdoptedTask({ ...made, dirty: candidate.uncommittedCount > 0 });
           showToast({ type: 'success', message: `Task “${made.title}” made from ${candidate.name}` });
           attempt = { ...attempt, primary: { ...attempt.primary, taskId: made.id,
             ...(several ? { startIn: candidate.repository } : {}) } };
@@ -728,6 +748,7 @@ export default function RunWorkflowDialog({ projectName, host = 'local', locatio
             <Field label="Host" hint="Which host runs this workflow and holds its worktree.">
               <Select label="Host" value={selectedHost} onChange={next => {
                 setSelectedHost(next);
+                setAdoptedTask(null);
                 setManualLocation(false);
                 setPlace(null);
                 setCandidatePath(null);
@@ -878,7 +899,7 @@ export default function RunWorkflowDialog({ projectName, host = 'local', locatio
               <SegmentedControl label="Where to work" value={where} onChange={choosePlace} options={[
                 { value: NEW_TASK, label: 'New task' },
                 { value: OPEN_TASK, label: 'Open task', disabled: projectTasks.length === 0, title: projectTasks.length === 0 ? 'This project has no open tasks' : undefined },
-                ...(candidates.length > 0 ? [{ value: EXISTING_WORKTREE, label: 'Worktree' }] : []),
+                ...(candidates.length || taskLocations.length ? [{ value: EXISTING_WORKTREE, label: 'Worktree' }] : []),
                 { value: MAIN, label: 'Main', disabled: !home?.selectable && !several, title: home?.reason?.message },
               ]} />
               {pending && <span className="ui-field-hint" role="status">Looking for this todo…</span>}
@@ -886,7 +907,7 @@ export default function RunWorkflowDialog({ projectName, host = 'local', locatio
               {matches.length > 0 && <span className="ui-field-hint workflow-match-file">{matches[0].progressFile}</span>}
               {locationsFound.filter(item => item.place !== EXISTING_WORKTREE && (needsChoice || !manualLocation && item.place === MAIN)).map(item => (
                 <Button key={item.path} variant="link" onClick={() => chooseLocation(item)}
-                  disabled={item.task ? !takesRun(item.task) : !home?.selectable && !several}
+                  disabled={item.task ? !worktreeOf(item.task, item.repository)?.selectable : !home?.selectable && !several}
                   aria-label={item.task ? `Use task ${item.task.title}` : `Use Main in ${item.path}`}>
                   {item.task ? item.task.title : 'Main'} · {item.path}
                 </Button>
@@ -903,16 +924,23 @@ export default function RunWorkflowDialog({ projectName, host = 'local', locatio
                   : <span className="ui-field-hint">The task is cut from this branch&apos;s latest local commit and merges back into it. Main is not switched.</span>}
               </>}
               {where === EXISTING_WORKTREE && <>
-                <WorktreeCandidatePicker candidates={candidates} value={candidate?.path ?? ''} matches={matches}
+                <WorktreeCandidatePicker taskLocations={taskLocations.map(({ task, part }) => {
+                  const tree = worktreeOf(task, part.repository);
+                  return {
+                    path: part.worktreePath, repository: part.repository, branch: part.branch,
+                    label: placeLabel(task.title, tree), selectable: tree?.selectable === true,
+                    choose: () => chooseLocation({ place: OPEN_TASK, task, repository: part.repository }),
+                  };
+                })} candidates={candidates} value={candidate?.path ?? ''} matches={matches}
                   onChange={path => chooseLocation({ place: EXISTING_WORKTREE, path })} disabled={locked || pending}
                   creatingBranch={creatingBranch} branchError={branchError} onCreateBranch={createBranch}
                   {...workflowFileNames(matches[0]?.progressFile, typedTitle, candidate?.path)} />
-                <TaskTitleInput value={title} onChange={setTitle} optional placeholder={candidate?.branch ? candidate.branch.split('/').at(-1).replace(/[-_]/g, ' ').slice(0, TASK_TITLE_MAX) : 'Task title'} />
+                {candidate && <TaskTitleInput value={title} onChange={setTitle} optional placeholder={candidate?.branch ? candidate.branch.split('/').at(-1).replace(/[-_]/g, ' ').slice(0, TASK_TITLE_MAX) : 'Task title'} />}
               </>}
               {where === OPEN_TASK && (
                 <Select label="Task" value={chosenTask.id} onChange={next => { choosePlace(OPEN_TASK); setTaskId(next); setStartChoice(null); }}>
                   {projectTasks.map(task => (
-                    <option key={task.id} value={task.id} disabled={!worktreeOf(task)?.selectable}>{placeLabel(task.title, worktreeOf(task))}</option>
+                    <option key={task.id} value={task.id} disabled={!takesRun(task)}>{placeLabel(task.title, task === chosenTask ? chosenWorktree : worktreeOf(task))}</option>
                   ))}
                 </Select>
               )}
@@ -948,7 +976,7 @@ export default function RunWorkflowDialog({ projectName, host = 'local', locatio
                 {where === NEW_TASK && !several && <span>The task gets its own copy of the project{effectiveBase ? ` from ${effectiveBase}` : ''}, prepared by a Setup step, so other work can carry on beside it.</span>}
                 {where === NEW_TASK && several && <span>{`A Setup step prepares each copy${typedBase || defaultBaseBranch ? `, each cut from ${typedBase || defaultBaseBranch}` : ''}, and the run starts in the repository chosen under Start in.`}</span>}
                 {where === OPEN_TASK && <span>Runs in this task as it is, with no Setup step.</span>}
-                {where === EXISTING_WORKTREE && <span>Makes this worktree a task, keeping its uncommitted files, then runs in it with no Setup step.</span>}
+                {where === EXISTING_WORKTREE && candidate && <span>Makes this worktree a task, keeping its uncommitted files, then runs in it with no Setup step.</span>}
                 {where === MAIN && !mainElsewhere && <span>Runs directly in Main, with no copy of its own and no Setup step.</span>}
                 {mainElsewhere && <span>{`Runs directly in the checkout of ${start.name}, with no copy of its own and no Setup step. It changes that repository only.`}</span>}
               </Note>

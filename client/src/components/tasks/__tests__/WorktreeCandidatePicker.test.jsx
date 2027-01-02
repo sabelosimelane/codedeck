@@ -11,7 +11,7 @@ const detached = { ...available, path: '/git/worktrees/b234/demo', branch: null,
 const busy = { ...available, path: '/git/worktrees/mobile-spec', name: 'mobile-spec', branch: 'feature/mobile',
   selectable: false, reason: { code: 'in_use', message: 'An open workflow run is already using it.' } };
 const match = { path: detached.path, progressFile: 'docs/todos/1712-demo.md', input: 'todos/1712-demo.md' };
-const props = () => ({ candidates: [busy, available, detached], matches: [match], value: '', onChange: vi.fn(),
+const props = () => ({ taskLocations: [], candidates: [busy, available, detached], matches: [match], value: '', onChange: vi.fn(),
   onCreateBranch: vi.fn(), branchSuggestion: 'codex/demo', creatingBranch: false, branchError: null, taskTitle: 'Inbox preview' });
 const button = name => screen.getByRole('button', { name });
 const choose = entry => button('Choose ' + entry.path);
@@ -130,6 +130,19 @@ describe('Workflow worktree picker', () => {
     expect(screen.queryByText('Create branch')).toBeNull();
     rerender(<WorktreeCandidatePicker {...props()} value={detached.path} disabled />);
     expect(button('Create branch').disabled).toBe(true);
+  });
+
+  const location = { path: '/git/domain', repository: 'demo', branch: 'task/custom-domain', label: 'Branding', selectable: true, choose: vi.fn() };
+  it('matches normalized task branches', () => {
+    render(<WorktreeCandidatePicker {...props()} taskLocations={[location]} />);
+    search('custom domain');
+    expect(button(/Branding/)).toBeTruthy();
+  });
+
+  it.each([undefined, null, [null], ...Object.keys(location).map(key => [{ ...location, [key]: null }]),
+    [{ ...location, path: 'relative' }], [{ ...location, label: ' ' }], [{ ...location, repository: '' }], [{ ...location, branch: '' }]])
+  ('rejects invalid taskLocations %#', value => {
+    expect(() => renderToStaticMarkup(<WorktreeCandidatePicker {...props()} taskLocations={value} />)).toThrow('taskLocations');
   });
 
   it.each([

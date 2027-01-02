@@ -88,7 +88,7 @@ function WorktreeRow({ entry, match, taskTitle, selected, disabled, choose }) {
   </div>;
 }
 
-function WorkflowPicker({ candidates, value, matches, taskTitle, onChange, disabled, ...branchProps }) {
+function WorkflowPicker({ candidates, taskLocations, value, matches, taskTitle, onChange, disabled, ...branchProps }) {
   const [expanded, setExpanded] = useState(false);
   const [search, setSearch] = useState('');
   const selected = candidates.find(entry => entry.path === value);
@@ -104,6 +104,11 @@ function WorkflowPicker({ candidates, value, matches, taskTitle, onChange, disab
   </div>;
 
   const query = search.trim().toLowerCase();
+  const openTasks = taskLocations.filter(({ path, repository, branch, label }) => {
+    const match = byPath.get(path);
+    return [label, path, branch, branch.replace(/[-_]/g, ' '), repository, match?.progressFile, match?.input]
+      .some(term => term?.toLowerCase().includes(query));
+  });
   const groups = { 'Matches your todo': [], Available: [], 'Needs a branch': [], Unavailable: [] };
   for (const entry of candidates) {
     const match = byPath.get(entry.path);
@@ -124,12 +129,24 @@ function WorkflowPicker({ candidates, value, matches, taskTitle, onChange, disab
         disabled={locked} autoFocus={expanded} value={search} onChange={setSearch} onKeyDown={stopSubmit} />
     </div>
     <div className="worktree-list">
+      {openTasks.length > 0 && <section>
+        <h4>Open tasks</h4>
+        {openTasks.map(({ path, repository, branch, label, selectable, choose }) => (
+          <div className="worktree-row" key={path}>
+            <button type="button" className="worktree-choice" disabled={locked || !selectable} onClick={choose}>
+              <span className="worktree-title"><strong>{label}</strong><code>{repository}</code></span>
+              <span className="worktree-detail">{branch}</span>
+            </button>
+            <PathLine path={path} disabled={locked} />
+          </div>
+        ))}
+      </section>}
       {Object.entries(groups).map(([heading, entries]) => entries.length > 0 && <section key={heading}>
         <h4>{heading}</h4>
         {entries.map(entry => <WorktreeRow key={entry.path} entry={entry} match={byPath.get(entry.path)}
           taskTitle={taskTitle} selected={value === entry.path} choose={choose} disabled={locked} />)}
       </section>)}
-      {Object.values(groups).every(entries => entries.length === 0) && <span role="status">No matching worktrees.</span>}
+      {!openTasks.length && Object.values(groups).every(entries => entries.length === 0) && <span role="status">No matching worktrees.</span>}
     </div>
     {selected && <Button variant="link" disabled={locked} onClick={() => { setSearch(''); setExpanded(false); }}>Keep current location</Button>}
   </div>;
@@ -148,7 +165,17 @@ export default function WorktreeCandidatePicker({ candidates, value, onChange, d
     </option>)}
   </Select>;
 
-  const { matches, taskTitle, creatingBranch, branchError, branchSuggestion, onCreateBranch } = workflow;
+  const { taskLocations, matches, taskTitle, creatingBranch, branchError, branchSuggestion, onCreateBranch } = workflow;
+  if (!Array.isArray(taskLocations)) throw new TypeError('taskLocations must be an array');
+  taskLocations.forEach((entry, index) => {
+    const at = `taskLocations[${index}]`;
+    if (typeof entry?.path !== 'string' || !entry.path.startsWith('/')) throw new TypeError(`${at}.path must be absolute`);
+    for (const field of ['repository', 'branch', 'label']) {
+      if (typeof entry[field] !== 'string' || !entry[field].trim()) throw new TypeError(`${at}.${field} must be nonempty text`);
+    }
+    if (typeof entry.selectable !== 'boolean') throw new TypeError(`${at}.selectable must be boolean`);
+    if (typeof entry.choose !== 'function') throw new TypeError(`${at}.choose must be a function`);
+  });
   if (!Array.isArray(matches)) throw new TypeError('matches must be an array');
   matches.forEach((match, index) => {
     if (typeof match?.path !== 'string' || !match.path.startsWith('/')) throw new TypeError(`matches[${index}].path must be absolute`);

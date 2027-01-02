@@ -1,5 +1,20 @@
 # Changelog
 
+## [2027-01-02] - Find open tasks in the workflow worktree picker
+
+### Executive Summary
+* Search for a worktree even when it already belongs to a task. Choosing it opens the existing task in the right repository. The dialog remembers the selection and explains when a run is already using the task.
+
+### Technical Details
+* **✨ Workflow picker**
+  * `client/src/components/pipelines/RunWorkflowDialog.jsx` — keeps selections across refreshes, removes duplicate locations after adoption and checks availability for each open repository and its task.
+  * `client/src/components/tasks/WorktreeCandidatePicker.jsx` — validates open task rows and searches their titles, paths, branches, repositories and matched files.
+* **🧪 Regression coverage**
+  * `client/src/components/pipelines/__tests__/RunWorkflowDialog.test.jsx` — covers selection, retries, task refreshes, merged repositories and busy tasks.
+  * `client/src/components/tasks/__tests__/WorktreeCandidatePicker.test.jsx` — covers branch searches with spaces and invalid task fields.
+* **📖 Documentation**
+  * `README.md` — explains how to select an existing task from Worktree.
+
 ## [2027-01-02] - Clearer blocked-repair questions, and Resume after a failed run
 
 ### Executive Summary
