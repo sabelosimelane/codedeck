@@ -48,9 +48,9 @@ describe('terminal activity indicators', () => {
     expect(priority('box-shadow')).toBe('important');
   });
 
-  it('sends a sonar ping out of a finished dot', () => {
+  it('sends a one-shot sonar ping out of a finished dot', () => {
     expect(transformsOf(animationName('span.terminal-dot-finished::after'))).toContain('scale');
-    expect(declared(styles, 'span.terminal-dot-finished::after', 'animation')).toContain('infinite');
+    expect(declared(styles, 'span.terminal-dot-finished::after', 'animation')).not.toContain('infinite');
     expect(declared(styles, 'span.terminal-dot-finished', 'animation')).not.toContain('infinite');
   });
 

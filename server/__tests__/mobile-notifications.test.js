@@ -302,6 +302,18 @@ describe('durable mobile notifications', () => {
     f.db.prepare('UPDATE mobile_attention_events SET value = ? WHERE id = ?').run(JSON.stringify({ ...event, createdAt: null }), event.id);
     expect(() => f.service.resolveEvent(event.id)).toThrow(/createdAt/);
   });
+
+  it('skips hydrating obsolete events and terminal deliveries on steady-state ticks using partial indexes', async () => {
+    const f = fixture({ maxRecords: 100 });
+    const plan = sql => f.db.prepare(`EXPLAIN QUERY PLAN ${sql}`).all().map(r => r.detail).join(' | ');
+    expect(plan("SELECT id, value FROM mobile_attention_events WHERE json_extract(value, '$.status') != 'obsolete'")).toMatch(/USING INDEX idx_mobile_events_active/);
+    expect(plan("SELECT id, value FROM mobile_attention_deliveries WHERE json_extract(value, '$.status') = 'pending'")).toMatch(/USING INDEX idx_mobile_deliveries_pending/);
+
+    // Historical obsolete event and sent delivery with invalid fields must not be hydrated on steady-state tick.
+    f.db.prepare('INSERT INTO mobile_attention_events(id, value) VALUES (?, ?)').run('old-ev', JSON.stringify({ id: 'old-ev', status: 'obsolete', createdAt: null }));
+    f.db.prepare('INSERT INTO mobile_attention_deliveries(id, value) VALUES (?, ?)').run('old-del', JSON.stringify({ id: 'old-del', status: 'sent', attempts: 'bad' }));
+    await expect(f.service.tick()).resolves.toBeUndefined();
+  });
 });
 
 describe('FCM provider circuit', () => {

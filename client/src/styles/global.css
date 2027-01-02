@@ -277,7 +277,7 @@ span.terminal-dot-finished::after {
   inset: 0;
   border: 1px solid var(--warning);
   border-radius: 50%;
-  animation: terminalPing 2.2s ease-out infinite;
+  animation: terminalPing 1.2s ease-out 1;
 }
 
 /* The assistant's robot icon carries the busy class too; an SVG has no
