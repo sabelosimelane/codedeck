@@ -859,8 +859,10 @@ When another repair is needed after 180 active minutes of verification and rewor
 engine stops before dispatch with `stop_reason = active_time_budget`. The step detail
 gives the time spent. Resume records that reason and detail in the audit and grants
 another 180 active minutes. The time waiting for the owner does not consume the grant.
-A repair that is getting there has longer: 30 minutes more for each check in a row that found fewer
-failures than the one before it, at most 60, and none when a check that failed before fails again.
+From the second failed check in a row, a repair that is getting there has longer: 30 minutes more for
+each check in a row that found fewer failures than the one before it, at most 60. A check that found
+as many failures or more gives 30 minutes when all of them are new. There is nothing more when one
+of them also failed in the check before.
 
 Adaptive Verify takes a single slot per execution host before its step starts. Controllers
 running as the same OS user with the same temporary directory share a SQLite writer lock.
