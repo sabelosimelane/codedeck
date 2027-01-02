@@ -52,7 +52,9 @@ export function createMobileNotifications({ db, instanceId, listObservations, li
   requireValue(logger && typeof logger.warn === 'function', 'logger');
   db.exec(`CREATE TABLE IF NOT EXISTS mobile_attention_observations (id TEXT PRIMARY KEY, value TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS mobile_attention_events (id TEXT PRIMARY KEY, value TEXT NOT NULL);
-    CREATE TABLE IF NOT EXISTS mobile_attention_deliveries (id TEXT PRIMARY KEY, value TEXT NOT NULL);`);
+    CREATE TABLE IF NOT EXISTS mobile_attention_deliveries (id TEXT PRIMARY KEY, value TEXT NOT NULL);
+    CREATE INDEX IF NOT EXISTS idx_mobile_events_active ON mobile_attention_events(id) WHERE json_extract(value, '$.status') != 'obsolete';
+    CREATE INDEX IF NOT EXISTS idx_mobile_deliveries_pending ON mobile_attention_deliveries(id) WHERE json_extract(value, '$.status') = 'pending';`);
   // Observations stored before CLI dialog detection have no needsInput; no
   // dialog was ever detected for them, so the recorded value is false.
   const migrateObservations = db.prepare(`UPDATE mobile_attention_observations SET value = json_set(value, '$.needsInput', json('false'))
@@ -66,6 +68,10 @@ export function createMobileNotifications({ db, instanceId, listObservations, li
   }]));
   const removeEvent = db.prepare('DELETE FROM mobile_attention_events WHERE id = ?');
   const removeDelivery = db.prepare('DELETE FROM mobile_attention_deliveries WHERE id = ?');
+  const listActiveEvents = db.prepare("SELECT id, value FROM mobile_attention_events WHERE json_extract(value, '$.status') != 'obsolete' ORDER BY id");
+  const listPendingDeliveries = db.prepare("SELECT id, value FROM mobile_attention_deliveries WHERE json_extract(value, '$.status') = 'pending' ORDER BY id");
+  const countEvents = db.prepare('SELECT COUNT(*) AS count FROM mobile_attention_events');
+  const countDeliveries = db.prepare('SELECT COUNT(*) AS count FROM mobile_attention_deliveries');
   function hydrate(kind, row, id = row.id) {
     requireValue(text(row.id) && typeof row.value === 'string' && row.id === id, `${kind}.row`);
     const record = tables[kind][1](JSON.parse(row.value));
@@ -86,7 +92,7 @@ export function createMobileNotifications({ db, instanceId, listObservations, li
     cache?.set(id, record);
   }
   function devices() { const values = listDevices(); requireValue(Array.isArray(values), 'devices'); return values.map(device); }
-  function pending() { return list('deliveries').filter(d => d.status === 'pending'); }
+  function pending() { return listPendingDeliveries.all().map(row => hydrate('deliveries', row)); }
   function obsolete(incarnationId, state) {
     for (const e of state.eventsByIncarnation.get(incarnationId) ?? []) {
       if (e.status !== 'obsolete') write('events', e.id, { ...e, status: 'obsolete' }, state.events);
@@ -113,8 +119,8 @@ export function createMobileNotifications({ db, instanceId, listObservations, li
     const recipients = devices().filter(eligible);
     const present = new Set(records.map(r => r.incarnationId));
     const observations = new Map(list('observations').map(r => [r.incarnationId, r]));
-    const events = new Map(list('events').map(r => [r.id, r]));
-    const deliveries = new Map(list('deliveries').map(r => [r.id, r]));
+    const events = new Map(listActiveEvents.all().map(row => hydrate('events', row)).map(r => [r.id, r]));
+    const deliveries = new Map(listPendingDeliveries.all().map(row => hydrate('deliveries', row)).map(r => [r.id, r]));
     const eventsByIncarnation = new Map();
     for (const e of events.values()) {
       if (!eventsByIncarnation.has(e.incarnationId)) eventsByIncarnation.set(e.incarnationId, []);
@@ -123,7 +129,8 @@ export function createMobileNotifications({ db, instanceId, listObservations, li
     const deliveriesByIncarnation = new Map();
     for (const d of deliveries.values()) {
       if (d.status !== 'pending') continue;
-      const e = events.get(d.eventId); requireValue(e !== undefined, 'delivery.event');
+      const e = events.get(d.eventId) ?? read('events', d.eventId); requireValue(e !== undefined, 'delivery.event');
+      if (!events.has(e.id)) events.set(e.id, e);
       if (!deliveriesByIncarnation.has(e.incarnationId)) deliveriesByIncarnation.set(e.incarnationId, []);
       deliveriesByIncarnation.get(e.incarnationId).push(d);
     }
@@ -159,6 +166,7 @@ export function createMobileNotifications({ db, instanceId, listObservations, li
     return { capacityError, events };
   });
   const prune = db.transaction(() => {
+    if (countEvents.get().count <= maxRecords && countDeliveries.get().count <= maxRecords) return;
     const deliveries = list('deliveries');
     const protectedEvents = new Set(deliveries.filter(d => d.status === 'pending').map(d => d.eventId));
     const completedEvents = list('events').filter(e => !protectedEvents.has(e.id)).sort((a, b) => b.createdAt - a.createdAt || a.id.localeCompare(b.id));
